@@ -1,0 +1,845 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Magasin et livraisons</title>
+    <!-- Include Tailwind CSS -->
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <link href="https://cdn.jsdelivr.net/npm/tailwindcss@2.2.19/dist/tailwind.min.css" rel="stylesheet">
+    <style>
+        /* Custom styles for dark theme */
+        .dark {
+            background-color: #1a202c;
+            color: #cbd5e0;
+        }
+        .grid-item {
+            grid-row: span 3;
+        }
+        /* Hide all sections initially */
+        #app-container section {
+            display: none;
+        }
+
+        /* Show active section */
+        #app-container section.active {
+            display: block;
+        }
+
+        /* Make the main content area scrollable */
+        main {
+            overflow-y: auto;
+            height: calc(100vh - 2rem); /* Adjust height to fit the screen */
+        }
+
+        /* Make the panier section scrollable */
+        aside#panier {
+            height: calc(100vh - 2rem); /* Adjust height to fit the screen */
+            overflow-y: auto;
+        }
+            /* New styles for larger category buttons */
+    .category-button {
+        padding: 1.5rem 3rem; /* Increase padding */
+        font-size: 1.5rem; /* Increase font size */
+        width: 100%; /* Make buttons full width */
+    }
+
+    input[type="checkbox"]:checked + span {
+        text-decoration: line-through;
+        opacity: 0.6;
+    }
+
+    .ville-card {
+        transition: transform 0.2s ease, box-shadow 0.2s ease;
+    }
+
+    .ville-card.sortable-chosen {
+        background-color: #dbeafe; /* bleu clair */
+        box-shadow: 0 4px 8px rgba(0,0,0,0.15);
+    }
+
+    .ville-card.sortable-ghost {
+        opacity: 0.5;
+    }
+
+    .ville-card.bg-green-100 {
+        transition: background-color 0.3s ease;
+        box-shadow: 0 0 8px rgba(34, 197, 94, 0.4);
+    }
+
+    /* Style des grandes cases de catégories */
+    .category-card {
+        height: 100%; /* occupe toute la hauteur de la grille */
+        min-height: 300px; /* garde une taille minimale */
+    }
+
+    /* ✅ Style des grandes cases avec images */
+    .category-card {
+        height: 100%;
+        min-height: 300px;
+        background-size: cover;
+        background-position: center;
+        position: relative;
+        cursor: pointer;
+        transition: transform 0.3s ease, box-shadow 0.3s ease;
+    }
+
+    .category-card::after {
+        content: "";
+        position: absolute;
+        inset: 0;
+        background: rgba(0, 0, 0, 0.2); /* léger assombrissement pour lisibilité */
+        border-radius: 1rem;
+        transition: background 0.3s ease;
+    }
+
+    .category-card:hover::after {
+        background: rgba(0, 0, 0, 0.1);
+    }
+
+    #app-container {
+        position: relative;
+    }
+
+    #app-container button.absolute {
+        z-index: 50; /* pour éviter qu'il soit caché */
+    }
+
+
+    </style>
+</head>
+<body class="bg-gray-100 dark:bg-gray-800 text-gray-900 dark:text-gray-100">
+
+<!-- PAGE D’ACCUEIL (plein écran) -->
+<section id="home" class="active flex flex-col items-center justify-center h-screen text-center">
+    <h1 class="text-5xl font-bold mb-16">Bienvenue</h1>
+    <div class="flex justify-center space-x-20">
+        <!-- Bouton Magasin -->
+        <button onclick="enterApp('magasin')" 
+                class="flex flex-col items-center justify-center bg-blue-600 text-white px-24 py-12 rounded-2xl text-3xl font-bold shadow-xl hover:bg-blue-700 transition transform hover:scale-105">
+            <span class="text-6xl mb-4">🍎</span>
+            Magasin
+        </button>
+
+        <!-- Bouton Livraison -->
+        <button onclick="location.href='/livraison'" 
+                class="flex flex-col items-center justify-center bg-green-600 text-white px-24 py-12 rounded-2xl text-3xl font-bold shadow-xl hover:bg-green-700 transition transform hover:scale-105">
+            <span class="text-6xl mb-4">🚚</span>
+            Livraison
+        </button>
+    </div>
+</section>
+
+<!-- CONTAINER PRINCIPAL (masqué au départ) -->
+<div id="app-container" class="hidden flex h-screen">
+    <!-- Sidebar -->
+    <aside class="bg-gray-200 dark:bg-gray-900 w-1/8 py-8 px-4">
+        <ul>
+            <li><a href="#" onclick="showSection('magasin')" class="block py-2 px-4 text-gray-700 dark:text-gray-300 hover:bg-gray-300 dark:hover:bg-gray-700">Commande</a></li>
+            <li><a href="#" onclick="showSection('historique')" class="block py-2 px-4 text-gray-700 dark:text-gray-300 hover:bg-gray-300 dark:hover:bg-gray-700">Historique</a></li>
+            <li><a href="#" onclick="showSection('dashboard')" class="block py-2 px-4 text-gray-700 dark:text-gray-300 hover:bg-gray-300 dark:hover:bg-gray-700">Dashboard</a></li>
+            <li><a href="#" onclick="showSection('stock')" class="block py-2 px-4 text-gray-700 dark:text-gray-300 hover:bg-gray-300 dark:hover:bg-gray-700">Stock</a></li>
+        </ul>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="flex-1 p-4">
+        <!-- Magasin Section -->
+        <section id="magasin" class="h-full flex flex-col items-center justify-center">
+            <div id="category-grid" class="grid grid-cols-2 gap-6 w-full max-w-6xl h-[80vh] p-6">
+                <button class="category-card bg-cover bg-center rounded-2xl shadow-lg hover:scale-105 transform transition"
+                        style="background-image: url('/static/Pommes.jpg');"
+                        onclick="showCategoryItems('Pommes')">
+                </button>
+
+                <button class="category-card bg-cover bg-center rounded-2xl shadow-lg hover:scale-105 transform transition"
+                        style="background-image: url('/static/Poires.jpg');"
+                        onclick="showCategoryItems('Poires')">
+                </button>
+
+                <button class="category-card bg-cover bg-center rounded-2xl shadow-lg hover:scale-105 transform transition"
+                        style="background-image: url('/static/Jus.jpg');"
+                        onclick="showCategoryItems('Jus')">
+                </button>
+
+                <button class="category-card bg-cover bg-center rounded-2xl shadow-lg hover:scale-105 transform transition"
+                        style="background-image: url('/static/Autres_Produits.jpg');"
+                        onclick="showCategoryItems('Autres produits')">
+                </button>
+            </div>
+
+            <!-- Inventaire affiché après clic -->
+            <div id="inventory-grid" class="hidden grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 w-full max-w-6xl p-6">
+                <!-- Items insérés dynamiquement -->
+            </div>
+
+            <button id="back-to-categories" class="hidden bg-blue-500 text-white px-6 py-3 rounded-md hover:bg-blue-600 mt-4"
+                    onclick="showCategories()">⬅️ Retour aux catégories</button>
+            
+            <button onclick="goHome()" 
+                    class="absolute top-6 right-8 bg-gray-500 text-white px-6 py-2 rounded-md shadow hover:bg-gray-600 transition z-50">
+                ⬅️ Retour à l'accueil
+            </button>
+        </section>
+
+
+
+<section id="historique" class="p-6">
+    <h2 class="text-2xl font-bold mb-4">Historique des Commandes</h2>
+
+    <!-- Boutons de filtre -->
+    <div class="mb-4">
+        <button id="btn-today" class="bg-green-500 text-white px-4 py-2 rounded mr-2">Commandes du jour</button>
+        <button id="btn-all" class="bg-blue-500 text-white px-4 py-2 rounded">Toutes les commandes</button>
+    </div>
+
+    <!-- Conteneur pour les commandes -->
+    <div id="orders-container"></div>
+</section>
+
+   <section id="dashboard">
+        <h1 class="text-2xl font-bold mb-4">Dashboard</h1>
+
+
+
+        <div class="grid grid-cols-1 md:grid-cols-1 lg:grid-cols-2 gap-6">
+            <div class="bg-white dark:bg-gray-800 rounded-lg shadow-md p-4 flex flex-col items-center">
+                <h2 class="text-lg font-bold mb-2">Ventes par mois (€)</h2>
+                <canvas id="salesChart" class="w-full h-64"></canvas>
+            </div>
+            <div class="bg-white dark:bg-gray-800 rounded-lg shadow-md p-4 flex flex-col items-center">
+                <h2 class="text-lg font-bold mb-2">Quantités par produit</h2>
+                <canvas id="categoryChart" class="w-full h-64"></canvas>
+            </div>
+            <div class="bg-white dark:bg-gray-800 rounded-lg shadow-md p-4 flex flex-col items-center">
+                <h2 class="text-lg font-bold mb-2">Répartition des meilleures ventes</h2>
+                <canvas id="bestSellingChart" class="w-full h-64"></canvas>
+            </div>
+            <div class="bg-white dark:bg-gray-800 rounded-lg shadow-md p-4 flex flex-col items-center">
+                <h2 class="text-lg font-bold mb-2">Ventes par jour (€)</h2>
+                <canvas id="dailySalesChart" class="w-full h-64"></canvas>
+            </div>
+            <div class="bg-white dark:bg-gray-800 rounded-lg shadow-md p-4 flex flex-col items-center">
+                <h2 class="text-lg font-bold mb-2">Produits les plus vendus</h2>
+                <canvas id="topProductsChart" class="w-full h-64"></canvas>
+            </div>
+        </div>
+    </section>
+
+    <script>
+    document.addEventListener('DOMContentLoaded', async function() {
+        const salesCtx = document.getElementById('salesChart').getContext('2d');
+        const categoryCtx = document.getElementById('categoryChart').getContext('2d');
+        const dailySalesCtx = document.getElementById('dailySalesChart').getContext('2d');
+        const topProductsCtx = document.getElementById('topProductsChart').getContext('2d');
+        const bestSellingCtx = document.getElementById('bestSellingChart').getContext('2d');
+
+        // 🔹 Fonction spécifique aux CHARTS uniquement
+        const fetchSalesDataForCharts = async () => {
+            const response = await fetch('/history');
+            if (!response.ok) {
+                console.error("Erreur API Charts:", response.statusText);
+                return [];
+            }
+            return await response.json();
+        };
+
+        // Transformer les données en datasets exploitables par Chart.js
+        const processSalesData = (salesData) => {
+            const salesChartData = {};
+            const categoryData = {};
+            const dailySalesData = {};
+            const topProductsData = {};
+
+            salesData.forEach(sale => {
+                const date = new Date(sale.Date);
+                const day = date.toISOString().split('T')[0]; // Format YYYY-MM-DD
+
+                // Total par mois
+                const month = date.toLocaleString('fr-FR', { month: 'long' });
+                if (!salesChartData[month]) salesChartData[month] = 0;
+                salesChartData[month] += sale.Sale_Amount;
+
+                // Tendance journalière
+                if (!dailySalesData[day]) dailySalesData[day] = 0;
+                dailySalesData[day] += sale.Sale_Amount;
+
+                // Répartition par produit (catégories)
+                if (!categoryData[sale.Item_name]) categoryData[sale.Item_name] = 0;
+                categoryData[sale.Item_name] += sale.Quantity_Sold;
+
+                // Produits les plus vendus
+                if (!topProductsData[sale.Item_name]) topProductsData[sale.Item_name] = 0;
+                topProductsData[sale.Item_name] += sale.Quantity_Sold;
+            });
+
+            return { salesChartData, categoryData, dailySalesData, topProductsData };
+        };
+
+        // Initialisation des graphiques
+        let charts = [];
+        window.initializeCharts = async (salesData) => {
+            charts.forEach(c => c.destroy());
+            charts = [];
+            const { salesChartData, categoryData, dailySalesData, topProductsData } = processSalesData(salesData);
+
+            // Sales Chart
+            charts[charts.length] = new Chart(salesCtx, {
+                type: 'line',
+                data: {
+                    labels: Object.keys(salesChartData),
+                    datasets: [{
+                        label: 'Ventes (€)',
+                        data: Object.values(salesChartData),
+                        borderColor: 'rgba(75, 192, 192, 1)',
+                        backgroundColor: 'rgba(75, 192, 192, 0.2)',
+                    }]
+                }
+            });
+
+            // Category Chart
+            charts[charts.length] = new Chart(categoryCtx, {
+                type: 'bar',
+                data: {
+                    labels: Object.keys(categoryData),
+                    datasets: [{
+                        label: 'Quantité',
+                        data: Object.values(categoryData),
+                        backgroundColor: 'rgba(54, 162, 235, 0.2)',
+                        borderColor: 'rgba(54, 162, 235, 1)',
+                        borderWidth: 1
+                    }]
+                }
+            });
+
+            // Best-Selling Products Pie Chart
+            const topProductsLabels = Object.keys(topProductsData).sort((a, b) => topProductsData[b] - topProductsData[a]).slice(0, 5);
+            const topProductsValues = topProductsLabels.map(label => topProductsData[label]);
+
+            charts[charts.length] = new Chart(bestSellingCtx, {
+                type: 'pie',
+                data: {
+                    labels: topProductsLabels,
+                    datasets: [{
+                        label: 'Quantité',
+                        data: topProductsValues,
+                        backgroundColor: [
+                            'rgba(255, 99, 132, 0.2)',
+                            'rgba(54, 162, 235, 0.2)',
+                            'rgba(255, 206, 86, 0.2)',
+                            'rgba(75, 192, 192, 0.2)',
+                            'rgba(153, 102, 255, 0.2)'
+                        ],
+                        borderColor: [
+                            'rgba(255, 99, 132, 1)',
+                            'rgba(54, 162, 235, 1)',
+                            'rgba(255, 206, 86, 1)',
+                            'rgba(75, 192, 192, 1)',
+                            'rgba(153, 102, 255, 1)'
+                        ],
+                        borderWidth: 1
+                    }]
+                }
+            });
+
+            // Daily Sales Trend Chart
+            charts[charts.length] = new Chart(dailySalesCtx, {
+                type: 'line',
+                data: {
+                    labels: Object.keys(dailySalesData),
+                    datasets: [{
+                        label: 'Ventes (€)',
+                        data: Object.values(dailySalesData),
+                        borderColor: 'rgba(255, 159, 64, 1)',
+                        backgroundColor: 'rgba(255, 159, 64, 0.2)',
+                    }]
+                }
+            });
+
+            // Top Selling Products Chart
+            charts[charts.length] = new Chart(topProductsCtx, {
+                type: 'bar',
+                data: {
+                    labels: topProductsLabels,
+                    datasets: [{
+                        label: 'Quantité',
+                        data: topProductsValues,
+                        backgroundColor: 'rgba(54, 162, 235, 0.2)',
+                        borderColor: 'rgba(54, 162, 235, 1)',
+                        borderWidth: 1
+                    }]
+                }
+            });
+        };
+
+        // Initial chart setup
+        const salesData = await fetchSalesDataForCharts();
+        initializeCharts(salesData);
+    });
+    </script>
+
+
+
+    <!-- Stock Section -->
+<section id="stock">
+    <h1 class="text-2xl font-bold mb-4">Gestion des stocks</h1>
+
+    <div class="mb-4">
+        <h2 class="text-xl font-bold mb-2">Ajouter un article</h2>
+        <p class="mb-3">Il sera proposé en magasin et dans la saisie des livraisons.</p>
+        <select id="item-category" class="border rounded-md p-2 mb-2 text-gray-900">
+            <option>Pommes</option><option>Poires</option><option>Jus</option><option>Autres produits</option>
+        </select>
+        <input type="text" id="item-name" placeholder="Nom de l'article" class="border rounded-md p-2 mb-2 text-gray-900">
+        <input type="number" id="item-price" placeholder="Prix unitaire (€)" min="0.01" step="0.01" class="border rounded-md p-2 mb-2 text-gray-900">
+        <button class="bg-blue-500 text-white px-4 py-2 rounded-md hover:bg-blue-600" onclick="createItem()">Ajouter</button>
+    </div>
+</section>
+            </main>
+    <!-- Right Sidebar for Panier -->
+<aside id="panier" class="bg-gray-200 dark:bg-gray-900 w-1/4 h-full pt-20 pb-8 px-4 flex flex-col justify-between">
+    <div>
+        <h2 class="text-xl font-bold mb-2">Panier</h2>
+        <ul id="panier-list" class="list-disc pl-5">
+            <!-- Selected items will be dynamically inserted here -->
+        </ul>
+        <!-- Current Total Display -->
+        <div id="current-total" class="mt-4 text-lg font-bold">Total: 0.00€</div>
+    </div>
+    <div class="mt-4 flex items-center justify-end">
+        <button id="valider-panier-button" class="bg-green-500 text-white px-4 py-2 rounded-md hover:bg-green-600">
+            Valider Panier
+        </button>
+    </div>
+
+</aside>
+</div>
+<style>
+    #toggle-switch:checked + label span {
+        transform: translateX(1.5rem);
+    }
+</style>
+<!-- Confirmation Modal -->
+<div id="confirmation-modal" class="fixed inset-0 flex items-center justify-center bg-black bg-opacity-50 hidden">
+    <div class="bg-white dark:bg-gray-800 rounded-lg shadow-lg p-6 w-1/3">
+        <h2 class="text-xl font-bold mb-4">Valider le panier</h2>
+        <p>Enregistrer cette vente ?</p>
+        <div class="mt-4 flex justify-end">
+            <button id="cancel-button" class="bg-gray-300 dark:bg-gray-700 text-gray-800 dark:text-gray-300 px-4 py-2 rounded-md hover:bg-gray-400 dark:hover:bg-gray-600 mr-2">Annuler</button>
+            <button id="confirm-button" class="bg-green-500 text-white px-4 py-2 rounded-md hover:bg-green-600">Confirmer</button>
+        </div>
+    </div>
+</div>
+
+<!-- Theme Toggle Button -->
+<button id="theme-toggle" class="hidden fixed bottom-4 right-4 bg-gray-300 dark:bg-gray-700 text-gray-800 dark:text-gray-300 px-4 py-2 rounded-lg shadow-md focus:outline-none">Toggle Theme</button>
+
+<script>
+
+    document.getElementById('valider-panier-button').addEventListener('click', function() {
+        document.getElementById('confirmation-modal').classList.remove('hidden');
+    });
+        document.getElementById('cancel-button').addEventListener('click', function() {
+        document.getElementById('confirmation-modal').classList.add('hidden');
+    });
+    // Theme toggle functionality
+    const toggleButton = document.getElementById('theme-toggle');
+    toggleButton.addEventListener('click', function() {
+        const body = document.body;
+        body.classList.toggle('dark');
+    });
+
+document.getElementById('confirm-button').addEventListener('click', async function() {
+    document.getElementById('confirmation-modal').classList.add('hidden');
+
+    const panierList = document.getElementById('panier-list');
+    const items = panierList.querySelectorAll('li');
+
+    if (items.length === 0) {
+        alert("Le panier est vide !");
+        return;
+    }
+
+    const sales = [];
+    for (const item of items) {
+        const itemId = parseInt(item.dataset.itemId);
+        const quantity = parseInt(item.dataset.quantity);
+        const itemName = item.dataset.name;
+        const price = parseFloat(item.dataset.price);
+        const saleAmount = price * quantity;
+
+        sales.push({
+            Item_Id: itemId,
+            Item_name: itemName,
+            Quantity_Sold: quantity,
+            Sale_Amount: saleAmount,
+            Date: new Date().toLocaleDateString('sv-SE')
+        });
+    }
+
+    try {
+        const response = await fetch('/history', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(sales)
+        });
+
+        if (!response.ok) throw new Error('Échec de l’envoi des ventes à l’historique');
+
+        const result = await response.json();
+        alert(`✅ Commande enregistrée avec succès !\nID de commande : ${result.Order_Id}`);
+
+        loadOrders();
+        panierList.innerHTML = '';
+        document.getElementById('current-total').textContent = "Total: 0.00€";
+
+    } catch (error) {
+        console.error('Erreur historique:', error);
+        alert('Erreur lors de l’enregistrement des ventes.');
+    }
+});
+
+
+
+    function esc(texte) {
+        const d = document.createElement('div');
+        d.textContent = texte;
+        return d.innerHTML.replace(/"/g, '&quot;');
+    }
+
+    // Section switching functionality
+    function showSection(sectionId) {
+        // 🔹 Masquer toutes les sections sauf livraison
+        document.querySelectorAll('section').forEach(section => {
+            if (section.id !== 'livraison') { 
+                section.classList.remove('active');
+            }
+        });
+
+        // 🔹 Afficher la section sélectionnée
+        const selectedSection = document.getElementById(sectionId);
+        if (selectedSection) {
+            selectedSection.classList.add('active');
+        }
+
+        // 🔹 Si on ouvre Historique → recharge les commandes
+        if (sectionId === 'historique') {
+            console.log("🔁 Rechargement de l'historique...");
+            loadOrders();
+        }
+
+        // 🔹 Si on ouvre Dashboard → recharge les graphiques
+        if (sectionId === 'dashboard') {
+            fetch('/history')
+                .then(res => res.json())
+                .then(data => {
+                    initializeCharts(data);
+                });
+        }
+    }
+
+
+
+    // Show categories
+    function showCategories() {
+        document.getElementById('category-grid').classList.remove('hidden');
+        document.getElementById('inventory-grid').classList.add('hidden');
+        document.getElementById('back-to-categories').classList.add('hidden');
+    }
+
+
+    // Show items of a specific category
+    function showCategoryItems(categoryName) {
+        document.getElementById('category-grid').classList.add('hidden');
+        document.getElementById('inventory-grid').classList.remove('hidden');
+        document.getElementById('back-to-categories').classList.remove('hidden');
+
+        const items = document.querySelectorAll('.grid-item');
+        items.forEach(item => {
+            if (item.dataset.category === categoryName || (categoryName === 'Autres produits' && item.dataset.category === 'Légumes')) {
+                item.classList.remove('hidden');
+            } else {
+                item.classList.add('hidden');
+            }
+        });
+    }
+
+    // Function to update the current total
+    function updateTotal() {
+        const panierList = document.getElementById('panier-list');
+        let total = 0;
+
+        panierList.querySelectorAll('li').forEach(item => {
+            const price = parseFloat(item.dataset.price);
+            const quantity = parseInt(item.dataset.quantity);
+            total += price * quantity;
+        });
+
+        document.getElementById('current-total').textContent = `Total: ${total.toFixed(2)} €`;
+    }
+
+
+    // Function to add an item to the panier
+    function addToPanier(itemName, itemPrice, quantity, itemId) {
+        const panierList = document.getElementById('panier-list');
+        const existingItem = panierList.querySelector(`li[data-item-id="${itemId}"]`);
+
+        if (existingItem) {
+            const currentQuantity = parseInt(existingItem.dataset.quantity);
+            const newQuantity = currentQuantity + parseInt(quantity);
+            existingItem.dataset.quantity = newQuantity;
+            existingItem.querySelector('.item-quantity').textContent = `x ${newQuantity}`;
+        } else {
+            const listItem = document.createElement('li');
+            listItem.dataset.itemId = itemId;
+            listItem.dataset.quantity = quantity;
+            listItem.dataset.price = itemPrice;
+            listItem.dataset.name = itemName;
+            listItem.innerHTML = `${esc(itemName)} - ${itemPrice}€ <span class="item-quantity">x ${quantity}</span>`;
+            const deleteButton = document.createElement('button');
+            deleteButton.textContent = 'Suppr';
+            deleteButton.className = 'ml-2 text-red-500';
+            deleteButton.onclick = () => removeFromPanier(itemId, quantity);
+            listItem.appendChild(deleteButton);
+            panierList.appendChild(listItem);
+        }
+        updateTotal();
+    }
+
+
+    // Function to remove an item from the panier
+    function removeFromPanier(itemId, quantity) {
+        const panierList = document.getElementById('panier-list');
+        const item = panierList.querySelector(`li[data-item-id="${itemId}"]`);
+        if (item) {
+            const currentQuantity = parseInt(item.dataset.quantity);
+            const newQuantity = currentQuantity - quantity;
+            if (newQuantity <= 0) {
+                item.remove();
+            } else {
+                item.dataset.quantity = newQuantity;
+                item.querySelector('.item-quantity').textContent = `x ${newQuantity}`;
+            }
+            updateTotal();
+        }
+    }
+
+    // Function to update the quantity input value
+    function updateQuantity(inputId, step) {
+        const input = document.getElementById(inputId);
+        let value = parseInt(input.value) || 1;
+        value += step;
+        if (value < 1) value = 1; // Ensure value doesn't go below 1
+        input.value = value;
+    }
+
+    // Category class for rendering items
+    class Category {
+    constructor(name) {
+        this.name = name;
+        this.items = [];
+    }
+
+    addItem(item) {
+        this.items.push(item);
+    }
+
+    render() {
+        const grid = document.getElementById('inventory-grid');
+
+        this.items.forEach(item => {
+            if (!item.Item_name) {
+                return; // Skip items with empty names
+            }
+
+            const itemDiv = document.createElement('div');
+            itemDiv.className = 'bg-white dark:bg-gray-800 rounded-lg shadow-md p-4 mb-4 grid-item hidden';
+            itemDiv.dataset.category = this.name;
+
+            // Dynamically generated item display
+            itemDiv.innerHTML = `
+                <h2 class="text-lg font-bold">${esc(item.Item_name)}</h2>
+                <p class="text-sm text-gray-600 dark:text-gray-300">ID: ${item.Item_Id}</p>
+                <p class="text-sm text-gray-600 dark:text-gray-300">Prix: ${item.unit_price} €</p>
+
+                <!-- Quantity input with plus and minus buttons -->
+                <div class="flex items-center space-x-2">
+                    <button class="bg-gray-300 dark:bg-gray-700 text-gray-800 dark:text-gray-300 px-3 py-1 rounded-md hover:bg-gray-400 dark:hover:bg-gray-600"
+                            onclick="updateQuantity('quantity-${item.Item_Id}', -1)">-</button>
+                    <input type="number" id="quantity-${item.Item_Id}" name="quantity" min="1" max="99" value="1"
+                           class="w-16 text-center border rounded-md bg-white dark:bg-gray-800 dark:text-gray-300 focus:ring-indigo-500 focus:border-indigo-500">
+                    <button class="bg-gray-300 dark:bg-gray-700 text-gray-800 dark:text-gray-300 px-3 py-1 rounded-md hover:bg-gray-400 dark:hover:bg-gray-600"
+                            onclick="updateQuantity('quantity-${item.Item_Id}', 1)">+</button>
+                </div>
+
+                <button class="bg-green-500 text-white px-3 py-1 rounded-md hover:bg-green-600 mt-2" data-nom="${esc(item.Item_name)}"
+                        onclick="addToPanier(this.dataset.nom, ${item.unit_price}, document.getElementById('quantity-${item.Item_Id}').value, ${item.Item_Id})">
+                    Ajouter au panier
+                </button>
+            `;
+
+            // Append each item directly to the grid
+            grid.appendChild(itemDiv);
+        });
+    }
+}
+
+document.addEventListener('DOMContentLoaded', function() {
+    fetch('/categories/items/inventory/list')
+        .then(response => response.json())
+        .then(data => {
+            const categories = {};
+
+            // Regroupe les produits par catégorie
+            data.forEach(item => {
+                if (!categories[item.Category]) {
+                    categories[item.Category] = new Category(item.Category);
+                }
+                categories[item.Category].addItem(item);
+            });
+
+            // Rend tous les articles dans le grid
+            Object.values(categories).forEach(category => category.render());
+        })
+        .catch(error => console.error("Erreur lors du chargement des articles :", error));
+});
+
+    async function createItem() {
+        const response = await fetch('/categories/items/create', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                Category: document.getElementById('item-category').value,
+                Item_name: document.getElementById('item-name').value,
+                unit_price: document.getElementById('item-price').value
+            })
+        });
+        const data = await response.json();
+        if (!response.ok) return alert(data.erreur);
+        alert('Article ajouté.');
+        location.reload();
+    }
+
+    const apiUrl = '/history';
+
+    // Charger les commandes (toutes ou filtrées par date)
+    async function loadOrders(date = null) {
+        console.log("🔄 loadOrders appelé avec date:", date);
+        let url = apiUrl;
+        if (date) {
+            url += `?date=${date}`;
+        }
+
+        const response = await fetch(url);
+        if (!response.ok) {
+            console.error("Erreur API:", response.statusText);
+            return;
+        }
+        const sales = await response.json();
+
+        const container = document.getElementById("orders-container");
+        container.innerHTML = ""; // reset
+
+        if (sales.length === 0) {
+            container.innerHTML = `<p class="text-gray-500">Aucune commande trouvée.</p>`;
+            return;
+        }
+
+        // Regrouper par Order_Id
+        const grouped = {};
+        sales.forEach(s => {
+            if (!grouped[s.Order_Id]) grouped[s.Order_Id] = [];
+            grouped[s.Order_Id].push(s);
+        });
+
+        // Affichage
+        for (const [orderId, items] of Object.entries(grouped)) {
+            const orderDiv = document.createElement("div");
+            orderDiv.className = "border rounded p-4 mb-4 bg-white shadow";
+
+            // Header de commande
+            let html = `<h3 class="font-bold text-lg">Commande #${orderId}</h3>`;
+            html += `<p class="text-sm text-gray-600 mb-2">Date : ${items[0].Date}</p>`;
+
+            // Liste des articles
+            html += `<ul class="list-disc pl-5">`;
+            items.forEach(it => {
+                html += `<li>${esc(it.Item_name)} - ${it.Quantity_Sold} pcs - ${it.Sale_Amount.toFixed(2)} €</li>`;
+            });
+            html += `</ul>`;
+
+            // Total de la commande
+            const total = items.reduce((sum, it) => sum + it.Sale_Amount, 0);
+            html += `<p class="mt-2 font-semibold">Total commande : ${total.toFixed(2)} €</p>`;
+
+            // Bouton supprimer
+            html += `<button onclick="deleteOrder('${orderId}')" 
+                        class="bg-red-500 text-white px-3 py-1 mt-3 rounded hover:bg-red-600">
+                        Supprimer la commande
+                        </button>`;
+
+            orderDiv.innerHTML = html;
+            container.appendChild(orderDiv);
+        }
+    }
+
+    // Supprimer une commande
+    async function deleteOrder(orderId) {
+        if (!confirm("Supprimer la commande " + orderId + " ?")) return;
+
+        const response = await fetch(`${apiUrl}/${orderId}`, { method: "DELETE" });
+        if (response.ok) {
+            alert("Commande supprimée !");
+            loadOrders(); // refresh liste
+        } else {
+            alert("Erreur lors de la suppression.");
+        }
+    }
+
+    // Brancher les boutons de filtre
+    document.getElementById("btn-today").addEventListener("click", async () => {
+        const today = new Date();
+        const localDate = new Date(today.getTime() - today.getTimezoneOffset() * 60000)
+            .toISOString()
+            .split("T")[0];
+
+        await loadOrders(localDate);
+
+        // Réinitialise les classes
+        document.getElementById("btn-today").className = "bg-green-700 text-white px-4 py-2 rounded mr-2";
+        document.getElementById("btn-all").className = "bg-blue-500 text-white px-4 py-2 rounded";
+    });
+
+    document.getElementById("btn-all").addEventListener("click", async () => {
+        await loadOrders();
+
+        // Réinitialise les classes
+        document.getElementById("btn-all").className = "bg-blue-700 text-white px-4 py-2 rounded";
+        document.getElementById("btn-today").className = "bg-green-500 text-white px-4 py-2 rounded mr-2";
+    });
+
+    // 🔹 Charger toutes les commandes au démarrage
+    window.addEventListener("load", () => loadOrders());
+
+    function enterApp(sectionId) {
+        // Masquer accueil
+        document.getElementById('home').classList.add('hidden');
+
+        // Masquer tous les containers
+        document.getElementById('app-container').classList.add('hidden');
+
+        document.getElementById('app-container').classList.remove('hidden');
+        showSection('magasin');
+    }
+
+    function goHome() {
+        // Masquer magasin et livraison
+        document.getElementById('app-container').classList.add('hidden');
+
+        // Réafficher la page d'accueil
+        document.getElementById('home').classList.remove('hidden');
+    }
+
+</script>
+</body>
+</html>

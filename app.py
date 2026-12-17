@@ -1,14 +1,48 @@
-from flask import Flask, jsonify, request
+import math
+import os
+import secrets
+import time
+import uuid
+from datetime import date, datetime, timedelta
+
+from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, session, url_for
 from flask_sqlalchemy import SQLAlchemy
-from flask_cors import CORS
+from sqlalchemy import event
+from sqlalchemy.engine import Engine
+from sqlalchemy.schema import CreateColumn
+from werkzeug.exceptions import HTTPException
+from werkzeug.security import check_password_hash, generate_password_hash
+
+from produits import ANCIENS_NOMS, PRODUITS, VARIETES
+
+CAMIONS_PAR_DEFAUT = 5  # affichés chaque jour ; on peut en ajouter sans limite
+A_REPARTIR = 0  # « camion » n° 0, sans date : toutes les commandes pas encore réparties
+
+DOSSIER = os.path.dirname(os.path.abspath(__file__))
+# DATA_DIR permet de tester sans toucher à la vraie base.
+DATA_DIR = os.environ.get('DATA_DIR') or os.path.join(DOSSIER, 'instance')
+os.makedirs(DATA_DIR, exist_ok=True)
 
 app = Flask(__name__)
-CORS(app)  # This will enable CORS for all routes
-
-app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///inventory.db'
+app.config.update(
+    SQLALCHEMY_DATABASE_URI='sqlite:///' + os.path.join(DATA_DIR, 'Database.db').replace('\\', '/'),
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE='Lax',
+    PERMANENT_SESSION_LIFETIME=timedelta(days=90),
+    MAX_CONTENT_LENGTH=1024 * 1024,
+)
 db = SQLAlchemy(app)
 
-# Define the model for the items table
+
+@event.listens_for(Engine, 'connect')
+def activer_cles_etrangeres(connexion, _):
+    connexion.execute('PRAGMA foreign_keys=ON')
+
+
+# ----------------------
+# TABLES
+# ----------------------
+
 class Item(db.Model):
     __tablename__ = 'items'
     Item_Id = db.Column(db.Integer, primary_key=True, unique=True)
@@ -18,105 +52,908 @@ class Item(db.Model):
     Quantity_Available = db.Column(db.Integer, nullable=False)
     unit_price = db.Column(db.Float, nullable=False)
 
-# Create the database
-def create_tables():
+
+class Sale(db.Model):
+    __tablename__ = 'sales'
+    id = db.Column(db.Integer, primary_key=True)
+    Order_Id = db.Column(db.String(20), nullable=False)
+    Item_Id = db.Column(db.Integer, nullable=False)
+    Item_name = db.Column(db.String(100), nullable=False)
+    Quantity_Sold = db.Column(db.Integer, nullable=False)
+    Sale_Amount = db.Column(db.Float, nullable=False)
+    Date = db.Column(db.String(10), nullable=False)  # YYYY-MM-DD
+
+
+class Camion(db.Model):
+    """Un camion pour un jour donné."""
+    __tablename__ = 'camions'
+    __table_args__ = (db.UniqueConstraint('date', 'numero'),)
+    id = db.Column(db.Integer, primary_key=True)
+    date = db.Column(db.String(10), nullable=False, index=True)
+    numero = db.Column(db.Integer, nullable=False)
+    nom = db.Column(db.String(60), nullable=False, default='')  # vide : garde le dernier nom donné avant ce jour
+    limite = db.Column(db.Float)  # kg, facultative : simple avertissement
+    commandes = db.relationship('Commande', back_populates='camion', order_by='Commande.position', lazy='selectin',
+                                cascade='all, delete-orphan')
+    extras = db.relationship('Extra', order_by='Extra.id', lazy='selectin', cascade='all, delete-orphan')
+
+
+class Extra(db.Model):
+    """Caisses hors commandes d'un camion : « les + » emportés au cas où, et les retours des magasins."""
+    __tablename__ = 'extras'
+    id = db.Column(db.Integer, primary_key=True)
+    camion_id = db.Column(db.ForeignKey('camions.id', ondelete='CASCADE'), nullable=False, index=True)
+    sorte = db.Column(db.String(10), nullable=False)  # plus ou retour
+    produit = db.Column(db.String(100), nullable=False)
+    caisses = db.Column(db.Float)  # vide : retour noté sans quantité
+
+
+class Commande(db.Model):
+    """La commande d'un magasin. position 1 = livré en premier = chargé en dernier."""
+    __tablename__ = 'commandes'
+    id = db.Column(db.Integer, primary_key=True)
+    camion_id = db.Column(db.ForeignKey('camions.id', ondelete='CASCADE'), nullable=False, index=True)
+    magasin = db.Column(db.String(100), nullable=False)
+    position = db.Column(db.Integer, nullable=False)
+    jour = db.Column(db.String(10), nullable=False, default='', server_default='')  # date de la commande
+    note = db.Column(db.String(200), nullable=False, default='', server_default='')
+    termine = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
+    camion = db.relationship('Camion', back_populates='commandes')
+    lignes = db.relationship('Ligne', back_populates='commande', order_by='Ligne.id', lazy='selectin',
+                             cascade='all, delete-orphan')
+
+
+class Ligne(db.Model):
+    __tablename__ = 'lignes'
+    id = db.Column(db.Integer, primary_key=True)
+    commande_id = db.Column(db.ForeignKey('commandes.id', ondelete='CASCADE'), nullable=False, index=True)
+    produit = db.Column(db.String(100), nullable=False)
+    quantite = db.Column(db.Float, nullable=False)  # en kg, ou en pièces
+    kg_caisse = db.Column(db.Float)  # poids d'une caisse ; vide pour les pièces
+    unite = db.Column(db.String(10), nullable=False, default='kg')
+    charge = db.Column(db.Boolean, nullable=False, default=False)
+    commande = db.relationship('Commande', back_populates='lignes')
+
+
+class Magasin(db.Model):
+    """Carnet des magasins clients."""
+    __tablename__ = 'magasins'
+    id = db.Column(db.Integer, primary_key=True)
+    nom = db.Column(db.String(100), nullable=False)
+    telephone = db.Column(db.String(40), nullable=False, default='')
+    note = db.Column(db.String(200), nullable=False, default='')
+    interlocuteur = db.Column(db.String(100), nullable=False, default='', server_default='')
+    dernier_appel = db.Column(db.String(16))  # AAAA-MM-JJ, suivi de THH:MM si l'heure est connue
+
+
+class Reglage(db.Model):
+    __tablename__ = 'reglages'
+    cle = db.Column(db.String(50), primary_key=True)
+    valeur = db.Column(db.Text, nullable=False)
+
+
+def ajouter_colonnes():
+    """create_all ne complète pas les tables existantes : on ajoute ici les colonnes récentes."""
+    for table in db.metadata.sorted_tables:
+        presentes = {c[1] for c in db.session.execute(db.text(f'PRAGMA table_info({table.name})'))}
+        for colonne in table.columns:
+            if colonne.name not in presentes:
+                definition = CreateColumn(colonne).compile(dialect=db.engine.dialect)
+                db.session.execute(db.text(f'ALTER TABLE {table.name} ADD COLUMN {definition}'))
+    db.session.commit()
+
+
+def creer_camion(jour, numero):
+    camion = Camion.query.filter_by(date=jour, numero=numero).first()
+    if not camion:
+        camion = Camion(date=jour, numero=numero, nom='')
+        db.session.add(camion)
+        db.session.flush()
+    return camion
+
+
+def centraliser_commandes():
+    """Avant, chaque jour avait sa propre liste « à répartir » : on réunit tout dans une seule."""
+    for commande in Commande.query.filter_by(jour='').all():
+        commande.jour = commande.camion.date
+    anciennes = (Commande.query.join(Camion).filter(Camion.numero == A_REPARTIR, Camion.date != '')
+                 .order_by(Camion.date, Commande.position).all())
+    if anciennes:
+        liste = creer_camion('', A_REPARTIR)
+        for commande in anciennes:
+            commande.position = len(liste.commandes) + 1
+            commande.camion = liste
+    db.session.commit()
+
+
+def poids_caisse(produit, choisi=None):
+    """Le poids d'une caisse. Hors liste, c'est celui choisi à la saisie, sinon on se fie au nom."""
+    for kg, noms in VARIETES.values():
+        if produit.casefold() in (n.casefold() for n in noms):
+            return kg
+    if choisi in [kg for kg, _ in VARIETES.values()]:
+        return choisi
+    return VARIETES['Poires' if produit.casefold().startswith('poire') else 'Pommes'][0]
+
+
+def convertir_lignes():
+    """Commandes d'avant la saisie en caisses : noms raccourcis et poids des caisses."""
+    for ligne in Ligne.query.filter_by(unite='kg', kg_caisse=None).all():
+        ancien = ligne.produit
+        nom = ANCIENS_NOMS.get(ancien.casefold(), ancien)
+        if not any(l is not ligne and l.produit.casefold() == nom.casefold() for l in ligne.commande.lignes):
+            ligne.produit = nom
+        ligne.kg_caisse = poids_caisse(nom, 3 if ancien.casefold().startswith('poire') else None)
+    db.session.commit()
+
+
+with app.app_context():
     db.create_all()
-
-# Categories Create Endpoint
-@app.route('/categories/create', methods=['POST'])
-def create_category():
-    data = request.json
-    category = data.get('Category')
-    category_id = data.get('Category_Id')
-
-    # Create a new item with category info, even if no item yet
-    item = Item(Category=category, Category_Id=category_id, Item_name='', Item_Id=0, Quantity_Available=0, unit_price=0)
-    db.session.add(item)
+    ajouter_colonnes()
+    centraliser_commandes()
+    convertir_lignes()
+    if not Item.query.first():
+        db.session.add_all(Item(**p) for p in PRODUITS)
+    cle = db.session.get(Reglage, 'secret_key')
+    if not cle:
+        cle = Reglage(cle='secret_key', valeur=secrets.token_hex(32))
+        db.session.add(cle)
     db.session.commit()
+    app.secret_key = cle.valeur
 
-    return jsonify({'message': 'Category created successfully!'})
 
-# Categories Delete Endpoint
-@app.route('/categories/delete', methods=['DELETE'])
-def delete_category():
-    data = request.json
-    category_id = data.get('Category_Id')
+# ----------------------
+# ACCÈS
+# ----------------------
 
-    Item.query.filter_by(Category_Id=category_id).delete()
+echecs = []  # heures des derniers codes refusés
+
+
+@app.before_request
+def verifier_acces():
+    if request.endpoint in ('connexion', 'static'):
+        return None
+    code = db.session.get(Reglage, 'code_acces')
+    # Changer le code déconnecte toutes les tablettes.
+    if code and session.get('acces') == code.valeur[-16:]:
+        return None
+    if request.method == 'GET' and request.endpoint in ('accueil', 'livraison'):
+        return redirect(url_for('connexion'))
+    return jsonify(erreur='Session expirée, reconnectez-vous.'), 401
+
+
+@app.route('/connexion', methods=['GET', 'POST'])
+def connexion():
+    code = db.session.get(Reglage, 'code_acces')
+    erreur = None
+    if request.method == 'POST':
+        saisi = request.form.get('code', '').strip()
+        maintenant = time.time()
+        echecs[:] = [t for t in echecs if maintenant - t < 300]
+        if code is None:
+            if len(saisi) < 6:
+                erreur = 'Le code doit contenir au moins 6 caractères.'
+            elif saisi != request.form.get('code2', '').strip():
+                erreur = 'Les deux codes ne sont pas identiques.'
+            else:
+                code = Reglage(cle='code_acces', valeur=generate_password_hash(saisi))
+                db.session.add(code)
+                db.session.commit()
+        elif len(echecs) >= 20:
+            erreur = "Trop d'essais. Réessayez dans 5 minutes."
+        elif not check_password_hash(code.valeur, saisi):
+            echecs.append(maintenant)
+            erreur = 'Code incorrect.'
+        if not erreur:
+            session.permanent = True
+            session['acces'] = code.valeur[-16:]
+            return redirect(url_for('accueil'))
+    return render_template('connexion.html', creation=code is None, erreur=erreur), 400 if erreur else 200
+
+
+# ----------------------
+# PAGES
+# ----------------------
+
+@app.get('/')
+def accueil():
+    return render_template('index.html')
+
+
+@app.get('/livraison')
+def livraison():
+    return render_template('livraison.html')
+
+
+@app.context_processor
+def version_fichiers():
+    """Force les tablettes à recharger le style et le script après une mise à jour."""
+    return {'version': int(max(os.path.getmtime(os.path.join(DOSSIER, 'static', f))
+                               for f in ('livraison.css', 'livraison.js')))}
+
+
+@app.errorhandler(HTTPException)
+def erreur_http(e):
+    return jsonify(erreur=e.description), e.code
+
+
+# ----------------------
+# LIVRAISONS
+# ----------------------
+
+def corps():
+    data = request.get_json()
+    if not isinstance(data, dict):
+        abort(400, 'Données invalides.')
+    return data
+
+
+def lire_date(valeur):
+    try:
+        return date.fromisoformat(valeur).isoformat()
+    except (TypeError, ValueError):
+        abort(400, 'Date invalide.')
+
+
+def lire_nombre(valeur, nom):
+    try:
+        nombre = float(str(valeur).replace(',', '.').strip())
+    except ValueError:
+        abort(400, f'{nom} : nombre invalide.')
+    if not math.isfinite(nombre) or nombre <= 0:
+        abort(400, f'{nom} : la quantité doit être supérieure à 0.')
+    return round(nombre, 2)
+
+
+def lire_texte(valeur, nom, longueur=100):
+    texte = ' '.join(str(valeur or '').split())
+    if not texte:
+        abort(400, f'{nom} manquant.')
+    if len(texte) > longueur:
+        abort(400, f'{nom} trop long.')
+    return texte
+
+
+def lire_note(valeur, longueur=200):
+    return ' '.join(str(valeur or '').split())[:longueur]
+
+
+def nombre_camions(jour):
+    dernier = db.session.execute(db.select(db.func.max(Camion.numero)).filter_by(date=jour)).scalar()
+    return max(CAMIONS_PAR_DEFAUT, dernier or 0)
+
+
+def get_camion(jour, numero):
+    if type(numero) is not int or not A_REPARTIR <= numero <= nombre_camions(jour):
+        abort(400, "Ce camion n'existe pas ou a été retiré.")
+    return creer_camion(jour if numero else '', numero)
+
+
+def renumeroter(commandes):
+    for i, c in enumerate(commandes, 1):
+        c.position = i
+
+
+def get_commande(commande_id):
+    commande = db.session.get(Commande, commande_id)
+    if not commande:
+        abort(404, "Cette commande n'existe plus.")
+    return commande
+
+
+def commandes_json(camion):
+    if not camion:
+        return []
+    return [{
+        'id': o.id, 'magasin': o.magasin, 'jour': o.jour, 'position': o.position, 'note': o.note, 'termine': o.termine,
+        'lignes': [{'id': l.id, 'produit': l.produit, 'quantite': l.quantite, 'kg_caisse': l.kg_caisse,
+                    'unite': l.unite, 'charge': l.charge} for l in o.lignes],
+    } for o in sorted(camion.commandes, key=lambda o: o.position)]
+
+
+def noms_camions(jusque):
+    """Les noms donnés aux camions, du plus récent au plus ancien."""
+    return Camion.query.filter(Camion.nom != '', Camion.date <= jusque).order_by(Camion.date.desc()).all()
+
+
+def nom_camion(numero, jour, noms):
+    return next((c.nom for c in noms if c.numero == numero and c.date <= jour), '')
+
+
+def camions_json(jour, existants, noms):
+    """Les camions d'un jour. Un camion sans nom ce jour-là garde le dernier nom donné avant."""
+    numeros = range(1, max([CAMIONS_PAR_DEFAUT, *existants]) + 1)
+    return [{
+        'numero': n,
+        'nom': nom_camion(n, jour, noms),
+        'limite': existants[n].limite if n in existants else None,
+        'commandes': commandes_json(existants.get(n)),
+        'extras': [{'sorte': e.sorte, 'produit': e.produit, 'caisses': e.caisses}
+                   for e in existants[n].extras] if n in existants else [],
+    } for n in numeros]
+
+
+def journee(jour):
+    """Tout ce qu'affiche une tablette : la semaine de ce jour et les commandes à répartir, quelle que soit leur date."""
+    lundi = date.fromisoformat(jour)
+    lundi -= timedelta(days=lundi.weekday())
+    semaine = {(lundi + timedelta(days=i)).isoformat(): {} for i in range(7)}
+    for c in Camion.query.filter(Camion.date.in_(semaine), Camion.numero != A_REPARTIR):
+        semaine[c.date][c.numero] = c
+    noms = noms_camions(max(semaine))
+    return {
+        'date': jour,
+        'par_defaut': CAMIONS_PAR_DEFAUT,
+        'a_repartir': commandes_json(Camion.query.filter_by(date='', numero=A_REPARTIR).first()),
+        'jours': {j: camions_json(j, existants, noms) for j, existants in semaine.items()},
+        'magasins': [{'id': m.id, 'nom': m.nom, 'interlocuteur': m.interlocuteur, 'telephone': m.telephone,
+                      'note': m.note, 'dernier_appel': m.dernier_appel}
+                     for m in sorted(Magasin.query, key=lambda m: m.nom.casefold())],
+    }
+
+
+def valider(jour):
+    """Enregistre, puis renvoie la semaine affichée par la tablette (?jour=) ou, à défaut, celle de ce jour."""
+    jour = lire_date(request.args.get('jour') or jour)
     db.session.commit()
+    return jsonify(journee(jour))
 
-    return jsonify({'message': 'Category deleted successfully!'})
 
-# Items Create Endpoint
-@app.route('/categories/items/create', methods=['POST'])
-def create_item():
-    data = request.json
-    item = Item(
-        Category=data['Category'],
-        Category_Id=data['Category_Id'],
-        Item_name=data['Item_name'],
-        Item_Id=data['Item_Id'],
-        Quantity_Available=data['Quantity_Available'],
-        unit_price=data['unit_price']
-    )
-    db.session.add(item)
-    db.session.commit()
+def jour_de(commande):
+    return commande.camion.date or commande.jour
 
-    return jsonify({'message': 'Item created successfully!'})
 
-# Items Delete Endpoint
-@app.route('/categories/items/delete', methods=['DELETE'])
-def delete_item():
-    data = request.json
-    item_id = data.get('Item_Id')
+@app.get('/api/livraisons/<jour>')
+def lire_journee(jour):
+    return jsonify(journee(lire_date(jour)))
 
-    Item.query.filter_by(Item_Id=item_id).delete()
-    db.session.commit()
 
-    return jsonify({'message': 'Item deleted successfully!'})
+@app.get('/api/catalogue')
+def catalogue():
+    magasins = db.session.execute(db.select(Commande.magasin).distinct().order_by(Commande.magasin)).scalars()
+    return jsonify(magasins=list(magasins),
+                   produits=[{'nom': nom, 'categorie': categorie, 'kg_caisse': kg}
+                             for categorie, (kg, noms) in VARIETES.items() for nom in noms])
 
-# Inventory List Endpoint
-@app.route('/categories/items/inventory/list', methods=['GET'])
+
+def verifier_termine(commande):
+    """Une commande qui n'est plus entièrement chargée redevient en cours."""
+    if not all(l.charge for l in commande.lignes):
+        commande.termine = False
+
+
+def enregistrer_commande(commande, data):
+    """Crée (commande=None) ou modifie une commande."""
+    jour = lire_date(data.get('date'))
+    magasin = lire_texte(data.get('magasin'), 'Nom du magasin')
+    brutes = data.get('lignes')
+    if not isinstance(brutes, list) or not brutes:
+        abort(400, 'Ajoutez au moins un produit avec sa quantité.')
+    lignes, vus = [], set()
+    for b in brutes:
+        if not isinstance(b, dict):
+            abort(400, 'Données invalides.')
+        produit = lire_texte(b.get('produit'), 'Nom du produit')
+        produit = ANCIENS_NOMS.get(produit.casefold(), produit)
+        if produit.casefold() in vus:
+            abort(400, f'{produit} est présent deux fois.')
+        vus.add(produit.casefold())
+        unite = 'pièces' if b.get('unite') == 'pièces' else 'kg'
+        caisse = poids_caisse(produit, b.get('kg_caisse')) if unite == 'kg' else None
+        lignes.append((produit, lire_nombre(b.get('quantite'), produit), unite, caisse))
+
+    position = data.get('position')
+    if 'camion' in data:
+        camion = get_camion(jour, data['camion'])
+    elif commande:
+        # Modifier une commande ne change ni son camion ni sa place.
+        camion, position = commande.camion, commande.position
+    else:
+        camion = get_camion(jour, A_REPARTIR)
+
+    if not commande or commande.jour != jour or commande.magasin.casefold() != magasin.casefold():
+        for autre in Commande.query.filter_by(jour=jour):
+            if autre is not commande and autre.magasin.casefold() == magasin.casefold():
+                doublon = dict(commande_id=autre.id, livraison=autre.camion.date)
+                db.session.rollback()
+                return jsonify(erreur=f'{magasin} a déjà une commande à cette date.', **doublon), 409
+
+    ancien = commande.camion if commande else None
+    if commande is None:
+        commande = Commande()
+    deja = {} if ancien is not camion else {
+        (l.produit, l.quantite, l.unite): l.charge for l in commande.lignes}
+
+    commande.magasin, commande.jour = magasin, jour
+    if 'note' in data:
+        commande.note = lire_note(data['note'])
+    # Une ligne dont la quantité change doit être recontrôlée : elle redevient « à charger ».
+    commande.lignes = [Ligne(produit=p, quantite=q, unite=u, kg_caisse=k, charge=deja.get((p, q, u), False))
+                       for p, q, u, k in lignes]
+    verifier_termine(commande)
+
+    ordre = [c for c in camion.commandes if c is not commande]
+    if not isinstance(position, int) or isinstance(position, bool):
+        position = len(ordre) + 1
+    ordre.insert(max(0, position - 1), commande)
+    renumeroter(ordre)
+    commande.camion = camion
+    db.session.add(commande)
+    if ancien is not None and ancien is not camion:
+        renumeroter(sorted((c for c in ancien.commandes if c is not commande), key=lambda c: c.position))
+    if data.get('appel'):  # commande prise au téléphone depuis la liste des magasins
+        for m in Magasin.query:
+            if m.nom.casefold() == magasin.casefold():
+                m.dernier_appel = lire_appel(data['appel'])
+    return valider(jour)
+
+
+@app.post('/api/commandes')
+def creer_commande():
+    return enregistrer_commande(None, corps())
+
+
+@app.put('/api/commandes/<int:commande_id>')
+def modifier_commande(commande_id):
+    return enregistrer_commande(get_commande(commande_id), corps())
+
+
+@app.delete('/api/commandes/<int:commande_id>')
+def supprimer_commande(commande_id):
+    commande = get_commande(commande_id)
+    camion, jour = commande.camion, jour_de(commande)
+    camion.commandes.remove(commande)
+    renumeroter(camion.commandes)
+    return valider(jour)
+
+
+@app.put('/api/repartition')
+def repartir():
+    """Place une ou plusieurs commandes à la fin d'un camion (0 = à répartir), quel que soit leur jour."""
+    data = corps()
+    jour, ids = lire_date(data.get('jour')), data.get('ids')
+    if not isinstance(ids, list) or not ids or not all(type(i) is int for i in ids):
+        abort(400, 'Choisissez au moins une commande.')
+    camion = get_camion(jour, data.get('camion'))
+    for commande in [get_commande(i) for i in ids]:
+        ancien = commande.camion
+        if camion is ancien:
+            continue
+        restantes = [c for c in ancien.commandes if c is not commande]
+        commande.position = len(camion.commandes) + 1
+        commande.camion = camion
+        renumeroter(restantes)
+        for ligne in commande.lignes:  # ce qui était dans l'autre camion est à recharger
+            ligne.charge = False
+        commande.termine = False
+    return valider(jour)
+
+
+@app.put('/api/commandes/<int:commande_id>/charge')
+def charger_commande(commande_id):
+    commande = get_commande(commande_id)
+    charge = corps().get('charge') is True
+    for ligne in commande.lignes:
+        ligne.charge = charge
+    verifier_termine(commande)
+    return valider(jour_de(commande))
+
+
+@app.put('/api/commandes/<int:commande_id>/note')
+def noter_commande(commande_id):
+    commande = get_commande(commande_id)
+    commande.note = lire_note(corps().get('note'))
+    return valider(jour_de(commande))
+
+
+@app.put('/api/commandes/<int:commande_id>/rouvrir')
+def rouvrir_commande(commande_id):
+    commande = get_commande(commande_id)
+    commande.termine = False
+    return valider(jour_de(commande))
+
+
+@app.put('/api/camions/<jour>/<int:numero>/termine')
+def terminer_camion(jour, numero):
+    """Retire les magasins d'un camion chargé des commandes en cours, sans rien effacer."""
+    camion = get_camion(lire_date(jour), numero)
+    termine = corps().get('termine') is True
+    if termine and not all(l.charge for o in camion.commandes for l in o.lignes):
+        abort(409, "Ce camion n'est pas entièrement chargé.")
+    for commande in camion.commandes:
+        commande.termine = termine
+    return valider(camion.date)
+
+
+@app.put('/api/lignes/<int:ligne_id>/charge')
+def charger_ligne(ligne_id):
+    ligne = db.session.get(Ligne, ligne_id)
+    if not ligne:
+        abort(404, 'Cette commande vient d’être modifiée. Vérifiez la ligne.')
+    ligne.charge = corps().get('charge') is True
+    verifier_termine(ligne.commande)
+    return valider(jour_de(ligne.commande))
+
+
+@app.post('/api/camions/<jour>')
+def ajouter_camion(jour):
+    jour = lire_date(jour)
+    creer_camion(jour, nombre_camions(jour) + 1)
+    return valider(jour)
+
+
+@app.delete('/api/camions/<jour>/<int:numero>')
+def retirer_camion(jour, numero):
+    """Seul le dernier camion ajouté, s'il est vide, peut être retiré : les numéros ne bougent pas."""
+    camion = get_camion(lire_date(jour), numero)
+    if numero <= CAMIONS_PAR_DEFAUT or numero != nombre_camions(camion.date):
+        abort(409, 'Seul le dernier camion ajouté peut être retiré.')
+    if camion.commandes:
+        abort(409, 'Ce camion contient des commandes : déplacez-les ou supprimez-les avant.')
+    if camion.extras:
+        abort(409, 'Ce camion contient des caisses en plus ou des retours : enlevez-les avant.')
+    db.session.delete(camion)
+    return valider(jour)
+
+
+@app.put('/api/camions/<jour>/<int:numero>')
+def regler_camion(jour, numero):
+    data = corps()
+    camion = get_camion(lire_date(jour), numero)
+    if 'nom' in data:
+        camion.nom = lire_note(data['nom'], 60) or f'Camion {numero}'
+    if 'limite' in data:
+        camion.limite = None if data['limite'] in (None, '') else lire_nombre(data['limite'], 'Limite de poids')
+    return valider(camion.date)
+
+
+@app.put('/api/camions/<jour>/<int:numero>/ordre')
+def reordonner(jour, numero):
+    camion = get_camion(lire_date(jour), numero)
+    par_id = {c.id: c for c in camion.commandes}
+    ids = corps().get('ids')
+    if not isinstance(ids, list) or sorted(ids, key=str) != sorted(par_id, key=str):
+        abort(409, 'La liste des magasins vient de changer. Réessayez.')
+    renumeroter([par_id[i] for i in ids])
+    return valider(camion.date)
+
+
+@app.put('/api/camions/<jour>/<int:numero>/extras')
+def regler_extra(jour, numero):
+    """Fixe le nombre de caisses d'une variété dans « les + » ou les retours. 0 l'enlève."""
+    data = corps()
+    sorte, produit, caisses = data.get('sorte'), lire_texte(data.get('produit'), 'Nom du produit'), data.get('caisses')
+    if sorte not in ('plus', 'retour') or numero == A_REPARTIR:
+        abort(400, 'Données invalides.')
+    if caisses is None and sorte == 'plus':
+        abort(400, 'Indiquez le nombre de caisses.')
+    camion = get_camion(lire_date(jour), numero)
+    extra = next((e for e in camion.extras if e.sorte == sorte and e.produit.casefold() == produit.casefold()), None)
+    if caisses == 0:
+        if extra:
+            camion.extras.remove(extra)
+    else:
+        nombre = None if caisses is None else lire_nombre(caisses, produit)
+        if not extra:
+            extra = Extra(sorte=sorte, produit=produit)
+            camion.extras.append(extra)
+        extra.caisses = nombre
+    return valider(camion.date)
+
+
+# ----------------------
+# CARNET DES MAGASINS
+# ----------------------
+
+def jour_affiche():
+    return lire_date(request.args.get('jour'))
+
+
+def get_magasin(magasin_id):
+    magasin = db.session.get(Magasin, magasin_id)
+    if not magasin:
+        abort(404, "Ce magasin n'est plus dans la liste.")
+    return magasin
+
+
+def lire_appel(valeur):
+    if valeur in (None, ''):
+        return None
+    try:
+        moment = datetime.fromisoformat(valeur)
+    except (TypeError, ValueError):
+        abort(400, "Date d'appel invalide.")
+    return moment.strftime('%Y-%m-%d' if len(valeur) == 10 else '%Y-%m-%dT%H:%M')
+
+
+def remplir_magasin(magasin, data):
+    if 'nom' in data:
+        nom = lire_texte(data['nom'], 'Nom du magasin')
+        if any(m.id != magasin.id and m.nom.casefold() == nom.casefold() for m in Magasin.query):
+            abort(409, f'{nom} est déjà dans la liste.')
+        if magasin.id and magasin.nom != nom:
+            # Corriger un nom corrige aussi ses commandes.
+            for commande in Commande.query:
+                if commande.magasin.casefold() == magasin.nom.casefold():
+                    commande.magasin = nom
+        magasin.nom = nom
+    if 'telephone' in data:
+        magasin.telephone = lire_note(data['telephone'], 40)
+    if 'note' in data:
+        magasin.note = lire_note(data['note'])
+    if 'interlocuteur' in data:
+        magasin.interlocuteur = lire_note(data['interlocuteur'], 100)
+    if 'dernier_appel' in data:
+        magasin.dernier_appel = lire_appel(data['dernier_appel'])
+
+
+@app.get('/api/historique')
+def historique():
+    """Les dernières commandes d'un magasin, la plus récente d'abord."""
+    nom = lire_texte(request.args.get('magasin'), 'Nom du magasin')
+    noms = [n for n in db.session.execute(db.select(Commande.magasin).distinct()).scalars()
+            if n.casefold() == nom.casefold()]
+    liste = Commande.query.filter(Commande.magasin.in_(noms)).order_by(Commande.jour.desc(), Commande.id.desc())
+    return jsonify([{
+        'id': o.id, 'jour': o.jour, 'livraison': o.camion.date, 'note': o.note,
+        'lignes': [{'produit': l.produit, 'quantite': l.quantite, 'unite': l.unite, 'kg_caisse': l.kg_caisse}
+                   for l in o.lignes],
+    } for o in liste.limit(30)])
+
+
+@app.post('/api/magasins')
+def ajouter_magasin():
+    jour, data, magasin = jour_affiche(), corps(), Magasin()
+    remplir_magasin(magasin, {'nom': '', **data})
+    db.session.add(magasin)
+    return valider(jour)
+
+
+@app.put('/api/magasins/<int:magasin_id>')
+def modifier_magasin(magasin_id):
+    jour = jour_affiche()
+    remplir_magasin(get_magasin(magasin_id), corps())
+    return valider(jour)
+
+
+@app.delete('/api/magasins/<int:magasin_id>')
+def supprimer_magasin(magasin_id):
+    """Retire le magasin du carnet. Ses commandes restent."""
+    jour = jour_affiche()
+    db.session.delete(get_magasin(magasin_id))
+    return valider(jour)
+
+
+# ----------------------
+# EXPORT EXCEL
+# ----------------------
+
+JOURS = ['Lundi', 'Mardi', 'Mercredi', 'Jeudi', 'Vendredi', 'Samedi', 'Dimanche']
+
+
+def lignes_export():
+    """Toutes les lignes de commandes, de la plus ancienne à la plus récente."""
+    return [(o, l) for o in Commande.query.order_by(Commande.jour, Commande.magasin, Commande.id) for l in o.lignes]
+
+
+def extras_export():
+    return db.session.execute(db.select(Extra, Camion.date).join(Camion).order_by(Camion.date, Extra.id)).all()
+
+
+def categorie(produit):
+    return next((c for c, (_, noms) in VARIETES.items() if produit.casefold() in (n.casefold() for n in noms)), 'Hors liste')
+
+
+@app.get('/api/export/choix')
+def choix_export():
+    lignes = lignes_export()
+    tri = lambda noms: sorted(noms, key=str.casefold)
+    return jsonify(magasins=tri({o.magasin for o, _ in lignes} | {m.nom for m in Magasin.query}),
+                   varietes=tri({l.produit for _, l in lignes} | {e.produit for e, _ in extras_export()}))
+
+
+@app.post('/api/export')
+def exporter():
+    """Fichier Excel des données choisies ; avec apercu=true, seulement ce qu'il contiendrait."""
+    data = corps()
+    du, au = (lire_date(data[k]) if data.get(k) else None for k in ('du', 'au'))
+    if du and au and du > au:
+        abort(400, 'La date de début est après la date de fin.')
+    selon_livraison = data.get('date') == 'livraison'
+    listes = {}
+    for k in ('magasins', 'varietes', 'feuilles'):
+        listes[k] = data.get(k) or []
+        if not isinstance(listes[k], list) or not all(isinstance(x, str) for x in listes[k]):
+            abort(400, 'Filtre invalide.')
+
+    def garde(liste, valeur):
+        choisis = {x.casefold() for x in listes[liste]}
+        return not choisis or valeur.casefold() in choisis
+
+    def periode(jour):
+        return not (du or au) or bool(jour) and (not du or jour >= du) and (not au or jour <= au)
+
+    lignes = [(o, l) for o, l in lignes_export()
+              if periode(o.camion.date if selon_livraison else o.jour)
+              and garde('magasins', o.magasin) and garde('varietes', l.produit)]
+    # Les « + » et les retours n'ont pas de date de commande : c'est toujours celle de la livraison.
+    extras = [(e, livraison) for e, livraison in extras_export() if periode(livraison) and garde('varietes', e.produit)]
+    kg = round(sum(l.quantite for _, l in lignes if l.unite == 'kg'), 2)
+    if data.get('apercu') is True:
+        return jsonify(commandes=len({o.id for o, _ in lignes}), lignes=len(lignes), kg=kg, extras=len(extras))
+
+    from export_excel import classeur  # chargé seulement ici : il est lent à démarrer
+    jour = lambda texte: date.fromisoformat(texte) if texte else None
+    nom_jour = lambda texte: JOURS[date.fromisoformat(texte).weekday()] if texte else ''
+    etat = lambda o: 'Terminée' if o.termine else 'À livrer' if o.camion.date else 'À répartir'
+
+    def mesures(groupe):
+        """Caisses, kilos et pièces d'un groupe de lignes."""
+        return [round(sum(l.quantite / l.kg_caisse for l in groupe if l.kg_caisse), 2),
+                round(sum(l.quantite for l in groupe if l.unite == 'kg'), 2),
+                round(sum(l.quantite for l in groupe if l.unite != 'kg'), 2)]
+
+    def grouper(cle):
+        groupes = {}
+        for o, l in lignes:
+            groupes.setdefault(cle(o, l), []).append((o, l))
+        return groupes.items()
+
+    ls = lambda g: [l for _, l in g]
+    nb = lambda g: len({o.id for o, _ in g})
+    total = mesures(ls(lignes))
+    variete = {}  # « gala » et « Gala » comptent ensemble
+    for produit in [l.produit for _, l in lignes] + [e.produit for e, _ in extras]:
+        variete.setdefault(produit.casefold(), produit)
+
+    def extras_par_jour():
+        groupes = {}
+        for e, livraison in extras:
+            groupes.setdefault((livraison, e.sorte, e.produit.casefold()), []).append(e.caisses)
+        return [[jour(j), nom_jour(j), 'Les +' if sorte == 'plus' else 'Retour', variete[p],
+                 sum(c or 0 for c in caisses) or None] for (j, sorte, p), caisses in groupes.items()]
+
+    toutes = {
+        'varietes': lambda: (
+            'Total par variété', ['Variété', 'Catégorie', 'Commandes', 'Caisses', 'Kg', 'Pièces'],
+            sorted(([variete[k], categorie(variete[k]), nb(g), *mesures(ls(g))]
+                    for k, g in grouper(lambda o, l: l.produit.casefold())), key=lambda x: (-x[4], x[0])),
+            ['Total', '', nb(lignes), *total]),
+        'magasins': lambda: (
+            'Total par magasin', ['Magasin', 'Commandes', 'Caisses', 'Kg', 'Pièces', 'Dernière commande'],
+            sorted(([g[0][0].magasin, nb(g), *mesures(ls(g)), jour(max(o.jour for o, _ in g))]
+                    for _, g in grouper(lambda o, l: o.magasin.casefold())), key=lambda x: x[0].casefold()),
+            ['Total', nb(lignes), *total, None]),
+        'commandes': lambda: (
+            'Commandes',
+            ['Date commande', 'Magasin', 'Caisses', 'Kg', 'Pièces', 'Date livraison', 'Jour livraison', 'État', 'Note'],
+            [[jour(o.jour), o.magasin, *mesures(ls(g)), jour(o.camion.date), nom_jour(o.camion.date), etat(o), o.note]
+             for g in (g for _, g in grouper(lambda o, l: o.id)) for o in [g[0][0]]], None),
+        'detail': lambda: (
+            'Détail',
+            ['Date commande', 'Magasin', 'Variété', 'Catégorie', 'Caisses', 'Kg', 'Pièces', 'Kg par caisse',
+             'Date livraison', 'Jour livraison', 'État', 'Note'],
+            [[jour(o.jour), o.magasin, l.produit, categorie(l.produit), *(x or None for x in mesures([l])), l.kg_caisse,
+              jour(o.camion.date), nom_jour(o.camion.date), etat(o), o.note] for o, l in lignes], None),
+        'extras': lambda: (
+            'Les + et retours', ['Date livraison', 'Jour livraison', 'Type', 'Variété', 'Caisses'], extras_par_jour(), None),
+        'carnet': lambda: (
+            'Liste des magasins', ['Magasin', 'Interlocuteur', 'Téléphone', 'Dernier appel', 'Note'],
+            [[m.nom, m.interlocuteur, m.telephone, jour((m.dernier_appel or '')[:10]), m.note]
+             for m in sorted(Magasin.query, key=lambda m: m.nom.casefold()) if garde('magasins', m.nom)], None),
+    }
+    def sans_pieces(titre, colonnes, rangs, bas):
+        """La colonne « Pièces » n'apparaît que si un produit est vendu à la pièce."""
+        if total[2] or 'Pièces' not in colonnes:
+            return titre, colonnes, rangs, bas
+        i = colonnes.index('Pièces')
+        coupe = lambda rang: rang and rang[:i] + rang[i + 1:]
+        return titre, coupe(colonnes), [coupe(x) for x in rangs], coupe(bas)
+
+    choisies = [sans_pieces(*f()) for cle, f in toutes.items() if cle in listes['feuilles']]
+    if not choisies:
+        abort(400, 'Choisissez au moins un tableau à mettre dans le fichier.')
+    return send_file(classeur(choisies), as_attachment=True, download_name=f'livraisons-{date.today().isoformat()}.xlsx',
+                     mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
+
+# ----------------------
+# MAGASIN : INVENTAIRE
+# ----------------------
+
+@app.get('/categories/items/inventory/list')
 def list_inventory():
-    items = Item.query.all()
-    inventory_list = [
-        {
-            "Category": item.Category,
-            "Category_Id": item.Category_Id,
-            "Item_name": item.Item_name,
-            "Item_Id": item.Item_Id,
-            "Quantity_Available": item.Quantity_Available,
-            "unit_price": item.unit_price
-        }
-        for item in items
-    ]
-    return jsonify(inventory_list)
+    return jsonify([{
+        'Category': i.Category, 'Category_Id': i.Category_Id, 'Item_name': i.Item_name,
+        'Item_Id': i.Item_Id, 'Quantity_Available': i.Quantity_Available, 'unit_price': i.unit_price,
+    } for i in Item.query.all()])
 
-# Append Object to Inventory Endpoint
-@app.route('/categories/items/inventory/append_object', methods=['PUT'])
+
+CATEGORIES = {'Pommes': 1, 'Poires': 2, 'Jus': 3, 'Autres produits': 4}
+
+
+@app.post('/categories/items/create')
+def create_item():
+    data = corps()
+    categorie = data.get('Category')
+    if categorie not in CATEGORIES:
+        abort(400, 'Catégorie invalide.')
+    nom = lire_texte(data.get('Item_name'), "Nom de l'article")
+    if any(i.Item_name.casefold() == nom.casefold() for i in Item.query):
+        abort(409, 'Cet article existe déjà.')
+    prix = lire_nombre(data.get('unit_price'), 'Prix')
+    base = CATEGORIES[categorie] * 100
+    # 101-199 pour les pommes, 201-299 pour les poires, etc.
+    pris = {i.Item_Id for i in Item.query}
+    item_id = next((n for n in range(base + 1, base + 100) if n not in pris), max(pris | {999}) + 1)
+    db.session.add(Item(Item_Id=item_id, Category=categorie, Category_Id=CATEGORIES[categorie],
+                        Item_name=nom, Quantity_Available=0, unit_price=prix))
+    db.session.commit()
+    return jsonify(message='Article créé', Item_Id=item_id)
+
+
+@app.put('/categories/items/inventory/append_object')
 def append_inventory():
-    data = request.json
-    item = Item.query.filter_by(Item_Id=data['Item_Id']).first()
+    return changer_stock(1)
 
-    if item:
-        item.Quantity_Available += data.get('Quantity', 0)
-        db.session.commit()
 
-    return jsonify({'message': 'Inventory updated successfully!'})
-
-# Remove Object from Inventory Endpoint
-@app.route('/categories/items/inventory/remove_object', methods=['PUT'])
+@app.put('/categories/items/inventory/remove_object')
 def remove_inventory():
-    data = request.json
-    item = Item.query.filter_by(Item_Id=data['Item_Id']).first()
+    return changer_stock(-1)
 
-    if item:
-        item.Quantity_Available -= data.get('Quantity', 0)
-        if item.Quantity_Available < 0:
-            item.Quantity_Available = 0
-        db.session.commit()
 
-    return jsonify({'message': 'Inventory reduced successfully!'})
+def changer_stock(signe):
+    data = corps()
+    item = db.session.get(Item, data.get('Item_Id') or 0)
+    if not item:
+        abort(404, 'Article introuvable.')
+    item.Quantity_Available = max(0, item.Quantity_Available + signe * int(lire_nombre(data.get('Quantity'), 'Quantité')))
+    db.session.commit()
+    return jsonify(message='Stock mis à jour')
+
+
+# ----------------------
+# MAGASIN : HISTORIQUE DES VENTES
+# ----------------------
+
+@app.post('/history')
+def add_sales():
+    ventes = request.get_json()
+    if not isinstance(ventes, list) or not ventes:
+        abort(400, 'Panier vide.')
+    order_id = str(uuid.uuid4())[:8]
+    aujourdhui = datetime.now().strftime('%Y-%m-%d')
+    try:
+        for s in ventes:
+            db.session.add(Sale(
+                Order_Id=order_id, Item_Id=int(s['Item_Id']), Item_name=str(s['Item_name']),
+                Quantity_Sold=int(s['Quantity_Sold']), Sale_Amount=float(s['Sale_Amount']),
+                Date=lire_date(s.get('Date', aujourdhui))))
+    except (KeyError, TypeError, ValueError):
+        abort(400, 'Panier invalide.')
+    db.session.commit()
+    return jsonify(message='Vente enregistrée', Order_Id=order_id)
+
+
+@app.get('/history')
+def get_sales():
+    ventes = Sale.query
+    if request.args.get('date'):
+        ventes = ventes.filter_by(Date=request.args['date'])
+    return jsonify([{
+        'Order_Id': s.Order_Id, 'Item_Id': s.Item_Id, 'Item_name': s.Item_name,
+        'Quantity_Sold': s.Quantity_Sold, 'Sale_Amount': s.Sale_Amount, 'Date': s.Date,
+    } for s in ventes])
+
+
+@app.delete('/history/<order_id>')
+def delete_order(order_id):
+    if not Sale.query.filter_by(Order_Id=order_id).delete():
+        abort(404, 'Commande introuvable.')
+    db.session.commit()
+    return jsonify(message='Commande supprimée')
+
 
 if __name__ == '__main__':
-    app.run(debug=True, host='0.0.0.0', port=5003)
+    # 0.0.0.0 : accessible depuis une tablette sur le même Wi-Fi. Jamais de mode debug ici.
+    app.run(host='0.0.0.0', port=int(os.environ.get('PORT', 5003)), threaded=True)

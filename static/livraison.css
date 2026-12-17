@@ -1,0 +1,215 @@
+:root{--encre:#17251c;--doux:#56645b;--fond:#f3f5f1;--carte:#fff;--trait:#cfd7cf;--vert:#1c6b3a;--vert-clair:#dff0e2;--rouge:#a8261c;--jaune:#f2b632;--jaune-clair:#fff5d9}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--fond);color:var(--encre);font:18px/1.4 system-ui,"Segoe UI",sans-serif}
+main{max-width:1100px;margin:0 auto;padding:16px 16px 48px}
+h1{font-size:1.7rem;margin:0;line-height:1.2}
+h1 small{font-size:1rem;font-weight:400}
+h2{font-size:1.25rem;margin:0;overflow-wrap:anywhere}
+p{margin:0 0 12px}
+.doux{color:var(--doux)}
+.nb{font-variant-numeric:tabular-nums;white-space:nowrap}
+button,input,select{font:inherit;color:inherit}
+input,select{min-height:48px;width:100%;padding:8px 12px;border:1.5px solid #8a978d;border-radius:8px;background:#fff}
+:focus-visible{outline:3px solid #2a6fdb;outline-offset:2px}
+.btn{display:inline-flex;align-items:center;justify-content:center;min-height:48px;padding:8px 18px;border:1.5px solid var(--trait);border-radius:8px;background:#fff;font-weight:600;text-decoration:none;color:inherit;cursor:pointer}
+.btn.principal{background:var(--vert);border-color:var(--vert);color:#fff}
+.btn.danger{color:var(--rouge)}
+.btn.carre{width:48px;padding:0;font-size:1.3rem}
+.btn:disabled{opacity:.4;cursor:default}
+.entete{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin-bottom:20px}
+.entete h1{flex:1 1 240px}
+.ligne{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+main.large{max-width:1600px}
+.cache{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.semaine{margin-bottom:16px}
+.semaine strong{min-width:0;font-size:1.1rem}
+.jours{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);gap:8px;margin-top:10px}
+.jours .btn{flex-direction:column;padding:6px 2px;line-height:1.2;min-height:56px}
+.jours small{font-weight:400}
+.btn[aria-pressed=true]{background:var(--vert);border-color:var(--vert);color:#fff}
+/* Répartition : commandes à gauche, camions toujours visibles à droite */
+.atelier{display:grid;grid-template-columns:minmax(0,360px) minmax(0,1fr);gap:16px;height:max(380px,calc(100dvh - 310px))}
+.attente-liste,.quais{display:flex;flex-direction:column;min-width:0;min-height:0}
+.defile{overflow-y:auto;overscroll-behavior:contain;min-height:0}
+.volet{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:2px 10px;min-height:52px;padding:8px 12px;border:1.5px solid var(--jaune);border-radius:8px;background:var(--jaune-clair);font-weight:700;cursor:pointer;text-align:left}
+.attente-liste .defile{border:1.5px solid var(--trait);border-top:0;border-radius:0 0 8px 8px;background:#fff}
+.choisir{display:flex;align-items:center;gap:12px;min-height:44px;padding:4px 12px;border-bottom:1px solid var(--trait);cursor:pointer;font-weight:400;user-select:none}
+.choisir:has(:checked){background:var(--vert-clair)}
+.choisir input{flex:none;width:26px;height:26px;min-height:0;margin:0;accent-color:var(--vert)}
+.choisir>span{flex:1;min-width:0;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:0 10px;overflow-wrap:anywhere;line-height:1.25}
+.choisir .poids{font-size:1.1rem}
+.choisir .note{grid-column:1/-1;justify-self:start;margin:2px 0;padding:1px 8px;font-size:.9rem}
+.consigne{display:flex;justify-content:space-between;align-items:center;gap:10px;min-height:52px;margin-bottom:10px}
+.tuiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,190px),1fr));gap:10px;align-content:start;padding:3px}
+.tuile{display:flex;flex-direction:column;align-items:flex-start;gap:2px;min-height:150px;min-width:0;padding:12px 14px;border:1.5px solid var(--trait);border-left:10px solid var(--c);border-radius:10px;background:#fff;text-align:left;cursor:pointer;overflow-wrap:anywhere;line-height:1.25}
+.tuile strong{font-size:1.6rem;white-space:normal}
+.tuile .apres{font-weight:700;color:var(--vert);white-space:normal}
+.tuile.trop{background:#fdeceb}
+.tuile.survol{background:var(--vert-clair);outline:3px solid var(--vert)}
+/* Liste des magasins */
+.tableau{position:relative;overflow-x:auto;border:1px solid var(--trait);border-radius:8px;background:#fff}
+.carnet{width:100%;min-width:980px;border-collapse:collapse;font-size:1rem}
+.carnet th,.carnet td{padding:6px 12px;border-bottom:1px solid var(--trait);border-right:1px solid var(--trait);text-align:left;vertical-align:middle}
+.carnet tr>:last-child{border-right:0}
+.carnet tbody tr:last-child>*{border-bottom:0}
+.carnet thead th{background:#e2e7e1;white-space:nowrap}
+.carnet thead th:first-child{border-left:10px solid #e2e7e1}
+.carnet thead button{border:0;background:none;font-weight:700;min-height:40px;padding:0;cursor:pointer}
+.carnet tbody th{font-size:1.1rem;padding:0;border-left:10px solid var(--feu);overflow-wrap:anywhere}
+.carnet tbody th a{display:flex;align-items:center;min-height:56px;padding:6px 12px;color:inherit}
+.carnet td a.nb{color:inherit}
+.carnet .feu{background:var(--feu-clair);line-height:1.2;white-space:nowrap}
+.carnet .feu small{display:block}
+.carnet .texte{overflow-wrap:anywhere;min-width:140px}
+.carnet .actions{white-space:nowrap}
+.carnet .actions .btn{min-height:44px;padding:4px 12px}
+.carnet .actions .btn+.btn{margin-left:6px}
+.vert{--feu:#2e8b4f;--feu-clair:#d3edd9}.jaune{--feu:#e5a50a;--feu-clair:#ffefb8}.rouge{--feu:#c8321f;--feu-clair:#fbd3cd}
+.legende span{display:inline-block;margin:2px 4px;padding:2px 10px;border-radius:6px;background:var(--feu-clair);border-left:8px solid var(--feu);color:var(--encre)}
+.contact{display:grid;gap:8px;margin-bottom:20px}
+.groupe-jour{display:flex;gap:12px;align-items:flex-start;margin-bottom:12px}
+.groupe-jour>.btn{flex:none;width:120px;min-height:56px;padding:8px}
+.groupe-jour .puces{margin:0}
+.carte{background:var(--carte);border:1px solid var(--trait);border-radius:12px;padding:16px;min-width:0}
+.camions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:16px}
+.camions .carte{display:flex;flex-direction:column;gap:12px}
+.camions .ligne{margin-top:auto}
+.camions .ligne .btn{flex:1 1 150px}
+.tete{display:flex;justify-content:space-between;gap:12px;align-items:baseline}
+.barre{height:12px;margin-bottom:6px;border-radius:6px;background:#e2e7e1;overflow:hidden}
+.barre i{display:block;height:100%;background:var(--vert)}
+.alerte{color:var(--rouge);font-weight:600}
+.onglets{display:grid;grid-template-columns:repeat(5,auto);gap:4px;background:#e2e7e1;border-radius:10px;padding:4px;margin-bottom:20px}
+.onglets a{display:flex;align-items:center;justify-content:center;gap:8px;min-height:52px;border-radius:7px;font-weight:600;color:inherit;text-decoration:none}
+.onglets [aria-current]{background:#fff;box-shadow:0 1px 3px #0003}
+.pastille{min-width:28px;padding:1px 8px;border-radius:14px;background:var(--jaune);text-align:center}
+.attente{color:#7a5200;font-weight:600}
+.attente-carte{background:var(--jaune-clair);border-color:var(--jaune)}
+.tournee{list-style:none;margin:0;padding:0}
+.tournee li{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--trait)}
+.tournee .num{flex:none;width:30px;font-weight:700;font-size:1.2rem;text-align:center}
+.tournee .corps{flex:1 1 130px;min-width:0;overflow-wrap:anywhere;line-height:1.25}
+.tournee .carre{flex:none;width:44px}
+.gestes{display:flex;gap:8px;margin-left:auto;min-width:0}
+.gestes .danger{padding:8px 12px}
+.variete{background:#fff;border:1px solid var(--trait);border-radius:8px;margin-bottom:6px}
+.variete summary{display:flex;align-items:center;gap:12px;min-height:54px;padding:8px 14px;cursor:pointer}
+.variete summary span{flex:1;min-width:0;overflow-wrap:anywhere}
+.variete summary b{min-width:110px;text-align:right;font-size:1.2rem}
+.variete ul{list-style:none;margin:0;padding:0 14px 10px}
+.variete li{display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-top:1px solid var(--trait)}
+/* Vue du camion : cabine à gauche, porte à droite */
+.plan{display:flex;gap:4px;align-items:stretch;margin-bottom:12px;min-height:72px}
+.plan .bout{flex:none;display:flex;align-items:center;padding:0 10px;background:var(--encre);color:#fff;font-weight:600;font-size:.85rem;border-radius:12px 4px 4px 12px}
+.plan .bout.porte{background:none;color:var(--encre);border:2px dashed var(--encre);border-radius:4px}
+.plan .bloc{flex:1 1 0;min-width:0;border:1.5px solid var(--trait);border-radius:4px;background:#fff;padding:6px;font-size:.85rem;overflow:hidden;display:flex;flex-direction:column;justify-content:center;text-align:center}
+.plan .bloc b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.plan .bloc.fait{background:var(--vert);border-color:var(--vert);color:#fff}
+.plan .bloc.cours{background:var(--jaune-clair);border-color:var(--jaune)}
+.liste{display:grid;gap:14px;margin:16px 0 0;padding:0;list-style:none}
+.magasin.cours{border:3px solid var(--jaune)}
+.magasin.fait{background:var(--vert-clair);border-color:#9cc9a7}
+.magasin .tete{align-items:center;margin-bottom:10px}
+.magasin .tete>div:first-child{min-width:0}
+.magasin .tete .btn{flex:none}
+.etape{font-size:.95rem;font-weight:600;color:var(--doux)}
+.magasin.cours .etape{color:#7a5200}
+.coches{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:8px}
+.coche{display:flex;align-items:center;gap:12px;min-height:60px;padding:8px 12px;border:1.5px solid var(--trait);border-radius:8px;background:#fff;cursor:pointer}
+.coche input{flex:none;width:30px;height:30px;min-height:0;margin:0;accent-color:var(--vert)}
+.coche span{flex:1;min-width:0;overflow-wrap:anywhere}
+.coche b{font-size:1.2rem}
+.coche.ok{background:var(--vert-clair);border-color:#9cc9a7}
+.coche.ok span{text-decoration:line-through;color:var(--doux)}
+.prep{display:flex;gap:14px;align-items:center;flex-wrap:wrap}
+.prep .corps{flex:1 1 260px;min-width:0}
+.detail{flex:1 1 100%;padding-top:10px;border-top:1px solid var(--trait)}
+.detail .ligne{margin-top:6px}
+.btn[aria-expanded=true]{background:#e2e7e1}
+.vide{text-align:center;padding:32px 16px}
+/* Couleur de chaque camion */
+.c0{--c:#8a6100}.c1{--c:#1f5fbf}.c2{--c:#b3430b}.c3{--c:#6b3fb5}.c4{--c:#0b7285}.c5{--c:#b0246f}.c6{--c:#4d6b12}.c7{--c:#5b4636}.c8{--c:#3d4b63}
+.badge{display:inline-block;padding:2px 10px;border-radius:6px;background:var(--c);color:#fff;font-weight:600;font-size:.9rem}
+.bande{border-left:10px solid var(--c)}
+.bande-bas{border-bottom:5px solid var(--c)}
+.btn.trop{border-color:var(--rouge);color:var(--rouge);background:#fdeceb}
+.carte.trop{background:#fdeceb}
+.depasse{margin:0;padding:8px 12px;border-radius:6px;background:var(--rouge);color:#fff;font-weight:600}
+.note{display:inline-block;margin:4px 0;padding:3px 10px;border-radius:6px;background:var(--jaune-clair);border:1px solid var(--jaune);overflow-wrap:anywhere}
+.prise{color:var(--vert);font-weight:600}
+.rappel{background:var(--vert-clair);border-color:#9cc9a7;margin-bottom:16px}
+.prep select{width:auto;max-width:220px}
+.puces{margin-bottom:16px}
+.puce{display:flex;flex-direction:column;min-height:56px;padding:8px 16px;border:2px solid var(--trait);border-radius:8px;background:#fff;text-align:left;cursor:pointer;line-height:1.25}
+.puce[aria-pressed=true]{background:var(--vert);border-color:var(--vert);color:#fff}
+.somme{font-size:1.2rem}
+.hauteur{display:inline-block;margin:6px 14px 6px 0;padding:6px 18px;border:2px solid var(--encre);border-radius:8px;background:#fff;font-size:1.4rem}
+/* Saisie */
+.champs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr));gap:14px;margin-bottom:20px}
+label{font-weight:600}
+label input,label select{margin-top:4px;font-weight:400}
+.groupe{margin-bottom:20px}
+.groupe h2{margin-bottom:8px}
+.choix-filtre{display:grid;gap:12px;justify-items:start;padding:4px 14px 14px}
+.choix-filtre .puce{min-height:44px;justify-content:center}
+.choix-filtre p{margin:0}
+#export .coche small{display:block;line-height:1.3}
+.produits{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,320px),1fr));gap:8px}
+.produit{display:flex;align-items:center;gap:10px;padding:6px 10px;border:1.5px solid var(--trait);border-radius:8px;background:#fff;font-weight:400}
+.produit span{flex:1;min-width:0;overflow-wrap:anywhere}
+.produit input{width:96px;margin:0;text-align:right;font-weight:600}
+.produit small{width:62px;color:var(--doux);line-height:1.2}
+.produit small b{display:block;color:var(--vert)}
+.groupe h2 small{font-weight:400;font-size:1rem}
+.produit.rempli{border-color:var(--vert);background:var(--vert-clair)}
+.autre{margin-top:8px}
+.autre input{flex:1 1 220px;width:auto}
+.autre select{flex:0 1 270px;width:auto}
+.pied{position:sticky;bottom:0;background:var(--fond);border-top:1px solid var(--trait);padding:12px 0;display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.pied .total{flex:1 1 200px;font-size:1.15rem}
+.message{position:fixed;left:50%;bottom:90px;transform:translateX(-50%);background:var(--encre);color:#fff;padding:14px 22px;border-radius:8px;width:max-content;max-width:calc(100vw - 32px);z-index:5}
+.message.erreur{background:var(--rouge)}
+.hors-ligne{position:sticky;top:0;z-index:6;margin:0;padding:12px;text-align:center;background:var(--rouge);color:#fff;font-weight:600}
+.connexion{max-width:400px;margin:12vh auto 0;padding:24px;display:grid;gap:16px}
+.connexion p{margin:0}
+@media(max-width:600px){.atelier{grid-template-columns:1fr 1fr;gap:8px}.choisir{padding:4px 8px;gap:8px}.choisir>span{grid-template-columns:1fr}.consigne{flex-wrap:wrap;font-size:.9rem}.tuile{padding:8px;min-height:140px}.tuile strong{font-size:1.25rem}.jours{gap:4px}.jours .btn{font-size:.8rem}.semaine strong{font-size:.95rem;flex:1 1 150px}.groupe-jour{flex-direction:column;gap:6px}.onglets{grid-template-columns:1fr 1fr}.prep .ligne{width:100%}.plan .bout{padding:0 5px;font-size:.7rem}.plan .bloc{padding:4px 2px;font-size:.7rem}}
+/* Les « + », les retours et l'historique d'un magasin */
+.extra select{flex:1 1 150px;width:auto}
+.extra input{flex:0 1 110px;width:110px}
+.historique{margin-bottom:20px}
+.historique ul{list-style:none;margin:8px 0 0;padding:0;max-height:420px;overflow-y:auto}
+.historique li{padding:10px 0;border-top:1px solid var(--trait)}
+.historique .ligne{margin-top:4px}
+.article{padding:3px 10px;border-radius:6px;background:var(--fond)}
+/* Feuille du camion : visible seulement à l'impression, au format A4 */
+#feuille{display:none}
+@page{size:A4 portrait;margin:0}
+@media print{
+body{background:#fff}
+body>:not(#feuille){display:none!important}
+#feuille{display:block;box-sizing:border-box;width:210mm;padding:12mm 11mm;color:#000;font:11pt/1.2 Calibri,Carlito,Arial,sans-serif}
+#feuille table{width:100%;border-collapse:collapse;table-layout:fixed}
+#feuille th,#feuille td{border:.3mm solid #000;padding:0 2mm;overflow:hidden;overflow-wrap:anywhere}
+.f-tete{display:flex;align-items:baseline;justify-content:space-between;gap:6mm;margin-bottom:3mm;font-size:9pt}
+.f-tete>div{flex:1}
+.f-tete>:last-child{text-align:right}
+.f-tete b{font-size:14pt}
+.f-magasins thead th{height:6mm;font-size:9pt}
+.f-magasins thead th:nth-child(1){width:5%}
+.f-magasins thead th:nth-child(2){width:41.5%}
+.f-magasins thead th:nth-child(3){width:9.5%}
+.f-magasins thead th:nth-child(4){width:24.5%}
+#feuille .f-magasins tbody th{padding:0;font-size:10pt}
+.f-magasins tbody tr{height:var(--h)}
+.f-magasins td{font-size:14pt}
+#feuille .f-magasins td:nth-child(3),#feuille .f-total td{padding:0 1mm;text-align:center;font-size:13pt}
+.f-magasins .f-total{height:6mm}
+#feuille .f-total .f-vide{border:0;padding-left:2mm;text-align:left!important}
+#feuille .f-extras{break-inside:avoid;width:93%;margin:5mm 0 0 5%}
+.f-extras thead th{height:7mm;font-size:13pt}
+.f-extras th:last-child{width:21%;text-align:left}
+#feuille .f-extras td{height:34mm;padding:2mm 3mm;vertical-align:top;font-size:12pt}
+.f-extras ul{list-style:none;margin:0;padding:0;line-height:1.45}
+.f-extras td:first-child ul{columns:2}
+}

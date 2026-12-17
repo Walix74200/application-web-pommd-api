@@ -1,0 +1,9 @@
+# Données : ne jamais publier
+instance/
+*.db
+sales_history.json
+
+# Fichiers générés
+.venv/
+__pycache__/
+*.zip
