@@ -149,7 +149,7 @@ const menuCamions = (o, c, date) => `
 function cadre(page, contenu) {
   const reste = donnees.a_repartir.length;
   return `
-    <div class="entete"><h1>Livraisons</h1><a class="btn" href="/circuit">Circuit</a><a class="btn" href="#/export">Télécharger Excel</a><a class="btn" href="/">Accueil</a></div>
+    <div class="entete"><h1>Livraisons</h1><a class="btn" href="/circuit">Circuit</a><a class="btn" href="#/export">Télécharger Excel</a><a class="btn" href="/">Accueil</a><a class="btn" href="/deconnexion">Déconnexion</a></div>
     <nav class="onglets">${Object.entries(PAGES).map(([p, t]) =>
       `<a href="#/${p}" ${p === page ? 'aria-current="page"' : ''}>${t}${p === 'repartition' && reste ? ` <span class="pastille">${reste}</span>` : ''}</a>`).join('')}</nav>
     ${page === 'magasins' ? '' : choixSemaine(page === 'repartition' || page === 'chargement')}
