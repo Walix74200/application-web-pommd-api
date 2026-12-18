@@ -22,7 +22,7 @@ let version = 0;               // change à chaque modification : ignore les lec
 let enCours = 0;
 let file = Promise.resolve();  // les envois partent dans l'ordre des gestes
 let saisie = null;             // formulaire ouvert
-let rendu = '';                // date du dernier affichage : les couleurs des appels changent avec le temps
+let rendu = '';                // date du dernier affichage : l'ordre des magasins change avec le jour
 let glisse = false;            // une commande est en train d'être glissée vers un camion
 
 // ---------- Échanges avec le serveur ----------
@@ -178,50 +178,128 @@ const note = t => t ? `<div class="note">${esc(t)}</div>` : '';
 
 // ---------- Carnet des magasins ----------
 let filtre = '';
-let triAppel = false; // false : par nom ; true : les appels les plus anciens d'abord
+let parJour = true; // true : les magasins à appeler aujourd'hui d'abord ; false : par nom
+let jourVu = ''; // '' : tous ; '1' à '5' : un jour d'appel ; '0' : sans jour
 
-// Vert, puis jaune, puis rouge quand le dernier appel vieillit.
-const JAUNE = 7, ROUGE = 14; // en jours
-const ageAppel = m => m.dernier_appel ? Math.max(0, Math.round((midi(aujourdhui()) - midi(m.dernier_appel.slice(0, 10))) / 864e5)) : Infinity;
-const feu = m => ageAppel(m) >= ROUGE ? 'rouge' : ageAppel(m) >= JAUNE ? 'jaune' : 'vert';
-const ilya = n => n === Infinity ? 'Jamais appelé' : n === 0 ? 'Aujourd’hui' : n === 1 ? 'Hier' : `Il y a ${n} jours`;
-const quand = m => enDate(m.dernier_appel.slice(0, 10), { weekday: 'long', day: 'numeric', month: 'long' }) + (m.dernier_appel[10] ? ' à ' + m.dernier_appel.slice(11).replace(':', ' h ') : '');
-const visible = m => `${m.nom} ${m.interlocuteur}`.toLowerCase().includes(filtre.toLowerCase());
+// Chaque jour d'appel a sa couleur : lundi bleu, mardi vert, mercredi jaune, jeudi orange, vendredi rouge.
+const LETTRES = ['L', 'M', 'M', 'J', 'V'];
+// Le samedi et le dimanche, on prépare déjà le lundi.
+const jourAppel = () => String(Math.min(rang(aujourdhui()), 5) % 5 + 1);
+// 0 pour le jour d'appel d'aujourd'hui, 1 pour le suivant… 9 pour un magasin sans jour.
+const ecart = (m, j = jourAppel()) => m.jours_appel ? Math.min(...[...m.jours_appel].map(x => (x - j + 5) % 5)) : 9;
+const prochainJour = m => m.jours_appel ? String((ecart(m) + +jourAppel() - 1) % 5 + 1) : '';
+const appeleAujourdhui = m => (m.dernier_appel || '').startsWith(aujourdhui());
+const visible = m => `${m.nom} ${m.interlocuteur}`.toLowerCase().includes(filtre.toLowerCase())
+  && (!jourVu || (jourVu === '0' ? !m.jours_appel : m.jours_appel.includes(jourVu)));
 const tel = m => m.telephone ? `<a class="nb" href="tel:${esc(m.telephone.replace(/[^+\d]/g, ''))}">${esc(m.telephone)}</a>` : '';
+const quand = m => enDate(m.dernier_appel.slice(0, 10), { weekday: 'long', day: 'numeric', month: 'long' }) + (m.dernier_appel[10] ? ' à ' + m.dernier_appel.slice(11).replace(':', ' h ') : '');
+const dateAppel = m => !m.dernier_appel ? '<span class="doux">–</span>'
+  : appeleAujourdhui(m) ? `<b>Aujourd’hui</b>${m.dernier_appel[10] ? `<small>${m.dernier_appel.slice(11).replace(':', ' h ')}</small>` : ''}`
+  : enDate(m.dernier_appel.slice(0, 10), { day: '2-digit', month: '2-digit', year: 'numeric' });
+// Les cinq pastilles L M M J V : un appui ajoute ou retire le jour.
+const pastillesJours = m => `<div class="jours-appel">${LETTRES.map((l, i) => `<button class="jp j${i + 1}" data-jour-appel="${i + 1}" data-magasin="${m.id}"
+  aria-pressed="${m.jours_appel.includes(String(i + 1))}" aria-label="${JOURS[i]}" title="${JOURS[i]}">${l}</button>`).join('')}</div>`;
 
 function vueMagasins() {
-  const liste = [...donnees.magasins];
-  if (triAppel) liste.sort((a, b) => (a.dernier_appel || '').localeCompare(b.dernier_appel || ''));
+  const liste = [...donnees.magasins], aujourd = jourAppel(), semaine = rang(aujourdhui()) < 5;
   const prises = new Map();
   for (const { o } of commandes()) if (!o.termine) {
     const cle = o.magasin.trim().toLowerCase();
     prises.set(cle, [...(prises.get(cle) || []), ...o.lignes]);
   }
-  const dernier = donnees.magasins.reduce((a, m) => m.dernier_appel && (!a || m.dernier_appel > a.dernier_appel) ? m : a, null);
+  // Groupes : aujourd'hui, puis les jours suivants dans l'ordre, puis les magasins sans jour.
+  const groupes = new Map();
+  if (parJour) {
+    liste.sort((a, b) => ecart(a) - ecart(b) || a.nom.localeCompare(b.nom, 'fr'));
+    for (const m of liste) {
+      const e = ecart(m), j = prochainJour(m);
+      const titre = e === 9 ? 'Sans jour d’appel' : e === 0 && semaine ? `À appeler aujourd’hui · ${JOURS[j - 1]}` : `À appeler ${JOURS[j - 1].toLowerCase()}`;
+      if (!groupes.has(e)) groupes.set(e, { titre, j, magasins: [] });
+      groupes.get(e).magasins.push(m);
+    }
+  } else groupes.set(0, { titre: '', j: '', magasins: liste });
+  const aAppeler = liste.filter(m => m.jours_appel.includes(aujourd)), faits = aAppeler.filter(appeleAujourdhui);
+  const ligne = m => {
+    const lignes = prises.get(m.nom.toLowerCase()), j = prochainJour(m), fait = semaine && m.jours_appel.includes(aujourd) && appeleAujourdhui(m);
+    return `
+        <tr data-id="${m.id}" class="${j ? 'j' + j : 'j0'}${fait ? ' appele' : ''}" ${visible(m) ? '' : 'hidden'}>
+          <th scope="row"><a href="#/appel/${m.id}">${esc(m.nom)}</a>${fait ? '<small class="ok">✓ appelé aujourd’hui</small>' : ''}</th>
+          <td>${pastillesJours(m)}</td>
+          <td>${esc(m.interlocuteur)}</td>
+          <td>${tel(m)}</td>
+          <td class="quand">${dateAppel(m)}</td>
+          <td class="nb">${lignes ? enCaisses(lignes) || '0 caisse' : '<span class="doux">–</span>'}</td>
+          <td class="texte">${esc(m.note)}</td>
+          <td class="actions"><button class="btn" data-appele="${m.id}" aria-label="${esc(m.nom)} appelé maintenant">Appelé</button><a class="btn" href="#/magasin/${m.id}">Modifier</a></td>
+        </tr>`;
+  };
   return `
     <div class="entete">
       ${liste.length ? `<input id="filtre" value="${esc(filtre)}" placeholder="Rechercher un magasin" aria-label="Rechercher un magasin" style="flex:1 1 220px;width:auto">` : '<span style="flex:1"></span>'}
       <a class="btn principal" href="#/magasin">Ajouter un magasin</a></div>
     ${liste.length ? `
-    <p><b>Dernier magasin appelé :</b> ${dernier ? `${esc(dernier.nom)}, ${quand(dernier)}` : 'aucun pour l’instant'}</p>
-    <p class="doux legende">Dernier appel : <span class="vert">moins de ${JAUNE} jours</span> <span class="jaune">${JAUNE} à ${ROUGE - 1} jours</span> <span class="rouge">${ROUGE} jours ou plus</span></p>
+    ${semaine ? `<p class="bilan-appels j${aujourd}"><b>${JOURS[aujourd - 1]} :</b> ${aAppeler.length
+      ? `${faits.length} appelé${faits.length > 1 ? 's' : ''} sur ${pluriel(aAppeler.length, 'magasin')} à appeler aujourd’hui`
+      : 'aucun magasin n’a ce jour d’appel pour l’instant'}</p>` : ''}
+    <div class="ligne filtres-jours">
+      <span class="ligne" role="group" aria-label="Ordre de la liste"><button class="btn" data-tri="jour" aria-pressed="${parJour}">Par jour d’appel</button><button class="btn" data-tri="nom" aria-pressed="${!parJour}">Par nom</button></span>
+      <span class="ligne" role="group" aria-label="Afficher">
+        <button class="puce" data-voir-jour="" aria-pressed="${!jourVu}">Tous</button>
+        ${JOURS.slice(0, 5).map((x, i) => `<button class="puce jour j${i + 1}" data-voir-jour="${i + 1}" aria-pressed="${jourVu === String(i + 1)}">${x}</button>`).join('')}
+        <button class="puce" data-voir-jour="0" aria-pressed="${jourVu === '0'}">Sans jour</button></span></div>
+    ${legendeSecteurs()}
     <div class="tableau"><table class="carnet">
-      <thead><tr><th aria-sort="${triAppel ? 'none' : 'ascending'}"><button data-tri="nom">Magasin${triAppel ? '' : ' ▾'}</button></th><th>Interlocuteur</th><th>Téléphone</th>
-        <th aria-sort="${triAppel ? 'ascending' : 'none'}"><button data-tri="appel">Dernier appel${triAppel ? ' ▾' : ''}</button></th><th>Commande en cours</th><th>Note</th><th><span class="cache">Actions</span></th></tr></thead>
-      <tbody>${liste.map(m => {
-        const lignes = prises.get(m.nom.toLowerCase());
-        return `
-        <tr data-id="${m.id}" class="${feu(m)}" ${visible(m) ? '' : 'hidden'}>
-          <th scope="row"><a href="#/appel/${m.id}">${esc(m.nom)}</a></th>
-          <td>${esc(m.interlocuteur)}</td>
-          <td>${tel(m)}</td>
-          <td class="feu"><b>${ilya(ageAppel(m))}</b>${m.dernier_appel ? `<small>${enDate(m.dernier_appel.slice(0, 10), { day: '2-digit', month: '2-digit', year: 'numeric' })}</small>` : ''}</td>
-          <td class="nb">${lignes ? total(lignes) : '<span class="doux">–</span>'}</td>
-          <td class="texte">${esc(m.note)}</td>
-          <td class="actions"><button class="btn" data-appele="${m.id}" aria-label="${esc(m.nom)} appelé maintenant">Appelé</button><a class="btn" href="#/magasin/${m.id}">Modifier</a></td>
-        </tr>`; }).join('')}</tbody></table></div>
-    <p class="doux" style="margin-top:12px">Appuyez sur le nom d’un magasin pour prendre sa commande : l’appel est alors noté tout seul. Sinon, utilisez « Appelé ».</p>`
+      <thead><tr><th>Magasin</th><th>Jours d’appel</th><th>Interlocuteur</th><th>Téléphone</th><th>Dernier appel</th><th>Commande en cours</th><th>Note</th><th><span class="cache">Actions</span></th></tr></thead>
+      ${[...groupes.values()].map(g => `<tbody>${g.titre ? `<tr class="titre-groupe j${g.j || 0}" ${g.magasins.some(visible) ? '' : 'hidden'}><th colspan="8">${g.titre} <span class="doux">(${g.magasins.length})</span></th></tr>` : ''}
+        ${g.magasins.map(ligne).join('')}</tbody>`).join('')}
+    </table></div>
+    <p class="doux" style="margin-top:12px">Touchez les lettres L M M J V pour choisir les jours où appeler un magasin. Appuyez sur le nom d’un magasin pour prendre sa commande : l’appel est alors noté tout seul. Sinon, utilisez « Appelé ».</p>`
       : '<div class="carte vide"><p>Ajoutez ici les magasins avec leur interlocuteur et leur numéro de téléphone.</p></div>'}`;
+}
+
+// Légende des secteurs : un rappel repliable, modifiable à la main.
+let legendeOuverte = false, legendeEdition = false, brouillon = null; // brouillon : texte en cours de frappe
+function legendeSecteurs() {
+  const lignes = (donnees.secteurs || '').split('\n').filter(Boolean);
+  return `
+    <details class="legende-secteurs" id="legende" ${legendeOuverte ? 'open' : ''}><summary>Secteurs de livraison${lignes.length ? ` <span class="doux">(${lignes.length})</span>` : ''}</summary>
+      ${legendeEdition ? `<form id="form-secteurs"><label>Une ligne par secteur<textarea id="texte-secteurs" rows="${Math.max(5, lignes.length + 2)}" maxlength="5000"
+        placeholder="1 : Vienne (Poitiers, Châtellerault)&#10;2 : Manche (Avranches, Granville)">${esc(brouillon ?? lignes.join('\n'))}</textarea></label>
+        <div class="ligne"><button class="btn principal">Enregistrer</button><button type="button" class="btn" id="annuler-secteurs">Annuler</button></div></form>`
+      : `${lignes.length ? `<ul>${lignes.map(l => {
+          const m = l.match(/^(\d+)\s*[:=–—-]?\s*(.*)$/);
+          return `<li>${m ? `<b class="num-secteur">${esc(m[1])}</b><span>${esc(m[2])}</span>` : `<span>${esc(l)}</span>`}</li>`; }).join('')}</ul>`
+        : '<p class="doux">Aucune légende pour l’instant.</p>'}
+        <button class="btn" id="modifier-secteurs">Modifier la légende</button>`}
+    </details>`;
+}
+
+async function enregistrerSecteurs(f) {
+  const texte = f.querySelector('textarea').value;
+  f.querySelectorAll('button').forEach(b => { b.disabled = true; });
+  try {
+    await modifier('/api/secteurs', 'PUT', { texte });
+  } catch (e) {
+    f.querySelectorAll('button').forEach(b => { b.disabled = false; });
+    return dire(e.message, true);
+  }
+  legendeEdition = false;
+  brouillon = null;
+  dire('Légende enregistrée.');
+  afficher();
+}
+// <details> ne remonte pas l'événement « toggle » : on l'écoute à la capture.
+vue.addEventListener('toggle', e => { if (e.target.id === 'legende') legendeOuverte = e.target.open; }, true);
+
+// Cache les lignes qui ne correspondent pas à la recherche, et les titres de jour devenus vides.
+function filtrerCarnet() {
+  const parId = new Map(donnees.magasins.map(m => [m.id, m]));
+  vue.querySelectorAll('.carnet tbody').forEach(t => {
+    let un = false;
+    t.querySelectorAll('tr[data-id]').forEach(l => { l.hidden = !visible(parId.get(+l.dataset.id)); un ||= !l.hidden; });
+    const titre = t.querySelector('.titre-groupe');
+    if (titre) titre.hidden = !un;
+  });
 }
 
 function ouvrirMagasin(id) {
@@ -238,6 +316,8 @@ function ouvrirMagasin(id) {
         <label>Adresse<input name="adresse" maxlength="200" value="${m ? esc(m.adresse || '') : ''}" placeholder="Pour la carte des tournées"></label>
         <label>Note<input name="note" maxlength="200" value="${m ? esc(m.note) : ''}" placeholder="Ex. : à appeler"></label>
         <label>Dernier appel<input name="appel" type="date" max="${aujourdhui()}" value="${m?.dernier_appel?.slice(0, 10) || ''}"></label>
+        <fieldset class="jours-champ"><legend>Jours où appeler ce magasin</legend><div class="ligne">${JOURS.slice(0, 5).map((x, i) => `
+          <label class="choix-jour j${i + 1}"><input type="checkbox" name="jours_appel" value="${i + 1}" ${m?.jours_appel?.includes(String(i + 1)) ? 'checked' : ''}>${x}</label>`).join('')}</div></fieldset>
       </div>
       <div class="pied"><div class="total">${m ? `<button type="button" class="btn danger" data-supprimer-magasin="${m.id}">Supprimer</button>` : ''}</div>
         ${m ? '' : '<button class="btn" name="suite" value="1">Enregistrer et ajouter un autre</button>'}
@@ -256,6 +336,7 @@ async function enregistrerMagasin(f, suite) {
     await modifier(`/api/magasins${id ? '/' + id : ''}`, id ? 'PUT' : 'POST',
       {
         nom: nom.value, interlocuteur: interlocuteur.value, telephone: telephone.value, adresse: adresse.value, note: note.value,
+        jours_appel: [...f.querySelectorAll('[name=jours_appel]:checked')].map(x => x.value).join(''),
         ...(appel.value !== appel.defaultValue && { dernier_appel: appel.value }), // sinon on garde l'heure déjà notée
       });
   } catch (e) {
@@ -301,6 +382,21 @@ function vueCommandes() {
 // ---------- Répartition ----------
 const choisies = new Set(); // commandes cochées, à placer ensemble dans un camion
 let listeOuverte = true;
+let chercheAttente = ''; // recherche dans « À répartir »
+
+// « 1 GAMM VERT … » est dans le secteur 1. Un nombre seul cherche le secteur ; sinon on cherche dans le nom.
+const secteur = nom => (nom.match(/^(\d+)\s/) || [])[1];
+const trouve = (nom, q) => !q || (/^\d+$/.test(q) ? secteur(nom) !== undefined && +secteur(nom) === +q : nom.toLowerCase().includes(q.toLowerCase()));
+function filtrerAttente() {
+  let vus = 0, tous = 0;
+  vue.querySelectorAll('.attente-liste [data-glisser]').forEach(l => {
+    l.hidden = !trouve(l.dataset.nom, chercheAttente);
+    tous++; vus += !l.hidden;
+  });
+  const info = document.getElementById('info-cherche');
+  if (info) info.textContent = infoCherche(vus, tous);
+}
+const infoCherche = (vus, tous) => chercheAttente ? (vus ? `${vus} sur ${tous}` : 'Aucun magasin') : '';
 
 function vueRepartition() {
   const attente = enAttente().sort(parNom).map(x => x.o);
@@ -312,8 +408,9 @@ function vueRepartition() {
       <section class="attente-liste">
         <button class="volet" id="volet" aria-expanded="${listeOuverte}"><span>${listeOuverte ? '▾' : '▸'} À répartir <span class="pastille">${attente.length}</span></span>
           <small class="nb">${total(attente.flatMap(o => o.lignes))}</small></button>
+        ${listeOuverte && attente.length ? `<div class="cherche-attente"><input id="cherche-attente" type="search" value="${esc(chercheAttente)}" placeholder="Secteur ou nom" aria-label="Chercher dans À répartir : numéro de secteur ou nom" autocomplete="off"><small id="info-cherche" class="doux" aria-live="polite">${infoCherche(attente.filter(o => trouve(o.magasin, chercheAttente)).length, attente.length)}</small></div>` : ''}
         ${listeOuverte ? `<div class="defile" data-defile="attente">${attente.map(o => `
-          <label class="choisir" draggable="true" data-glisser="${o.id}"><input type="checkbox" data-choisir="${o.id}" ${choisies.has(o.id) ? 'checked' : ''}>
+          <label class="choisir" draggable="true" data-glisser="${o.id}" data-nom="${esc(o.magasin)}" ${trouve(o.magasin, chercheAttente) ? '' : 'hidden'}><input type="checkbox" data-choisir="${o.id}" ${choisies.has(o.id) ? 'checked' : ''}>
             <span><b>${esc(o.magasin)}</b><b class="nb poids">${total(o.lignes)}</b>${note(o.note)}</span></label>`).join('')
           || '<p class="doux" style="padding:16px;margin:0">Toutes les commandes sont dans un camion.</p>'}</div>` : ''}
       </section>
@@ -355,7 +452,7 @@ function carteCamion(c) {
           <button class="btn carre" data-descendre="${o.id}" ${o.position === n ? 'disabled' : ''} aria-label="Livrer ${esc(o.magasin)} plus tard">↓</button>
           <button class="btn danger" data-enlever="${o.id}" aria-label="Remettre ${esc(o.magasin)} à répartir">Enlever</button></div>`}</li>`).join('')}</ol>` : '<p class="doux">Vide</p>'}
       <div class="ligne">${renommer(c)}
-        <button class="btn" data-limite="${c.numero}">${c.limite ? 'Changer la limite' : 'Limite de poids'}</button>
+        ${c.limite ? '' : `<button class="btn" data-limite="${c.numero}">Limite de poids</button>`}
         ${n ? imprimer(c) : ''}
         ${retirable ? `<button class="btn danger" data-retirer="${c.numero}">Retirer</button>` : ''}</div>
     </section>`;
@@ -372,12 +469,13 @@ function vueTotaux() {
   const categorie = new Map(catalogue.produits.map(p => [p.nom.toLowerCase(), p.categorie]));
   const groupes = new Map([...new Set(catalogue.produits.map(p => p.categorie)), 'Hors liste'].map(c => [c, new Map()]));
   for (const { o } of liste) for (const l of o.lignes) {
-    const g = groupes.get(categorie.get(l.produit.toLowerCase()) || 'Hors liste'), cle = l.produit.toLowerCase() + '|' + l.unite;
-    if (!g.has(cle)) g.set(cle, { nom: l.produit, unite: l.unite, quantite: 0, magasins: [] });
+    const g = groupes.get(categorie.get(l.produit.toLowerCase()) || 'Hors liste'), cle = l.produit.toLowerCase();
+    if (!g.has(cle)) g.set(cle, { nom: l.produit, lignes: [], magasins: [] });
     const v = g.get(cle);
-    v.quantite += l.quantite;
-    v.magasins.push([o.magasin, l.quantite]);
+    v.lignes.push(l);
+    v.magasins.push([o.magasin, l]);
   }
+  const vide = t => t || '0 caisse';
   return `
     <div class="entete" style="margin-bottom:10px"><h2 style="flex:1 1 200px">Magasins à additionner</h2>
       <button class="btn" data-tous="1">Tout sélectionner</button><button class="btn" data-tous="0">Tout désélectionner</button></div>
@@ -385,13 +483,13 @@ function vueTotaux() {
       const l = tout.filter(x => x.date === g);
       return l.length ? `<div class="groupe-jour"><button class="btn" data-groupe="${g}" aria-pressed="${l.every(x => comptee(x.o))}">${g ? JOURS[rang(g)] : 'À répartir'}</button>
       <div class="ligne puces">${l.map(({ o }) => `
-        <button class="puce" data-compter="${o.id}" aria-pressed="${comptee(o)}"><b>${esc(o.magasin)}</b><small class="nb">${total(o.lignes)}${o.termine ? ' · terminé' : ''}</small></button>`).join('')}</div></div>` : ''; }).join('')}
-    <p class="somme">${liste.length ? `Total pour ${liste.length === tout.length ? (liste.length > 1 ? `les ${liste.length} commandes` : '1 commande') : `${pluriel(liste.length, 'commande')} sur ${tout.length}`} : <b class="nb">${total(liste.flatMap(x => x.o.lignes))}</b>` : 'Sélectionnez un jour ou des magasins.'}</p>
+        <button class="puce" data-compter="${o.id}" aria-pressed="${comptee(o)}"><b>${esc(o.magasin)}</b><small class="nb">${vide(enCaisses(o.lignes))}${o.termine ? ' · terminé' : ''}</small></button>`).join('')}</div></div>` : ''; }).join('')}
+    <p class="somme">${liste.length ? `Total pour ${liste.length === tout.length ? (liste.length > 1 ? `les ${liste.length} commandes` : '1 commande') : `${pluriel(liste.length, 'commande')} sur ${tout.length}`} : <b class="nb">${vide(enCaisses(liste.flatMap(x => x.o.lignes)))}</b>` : 'Sélectionnez un jour ou des magasins.'}</p>
     ${[...groupes].filter(([, g]) => g.size).map(([cat, g]) => `
-      <section class="groupe"><div class="tete" style="margin-bottom:8px"><h2>${esc(cat)}</h2><b class="nb">${total([...g.values()])}</b></div>
+      <section class="groupe"><div class="tete" style="margin-bottom:8px"><h2>${esc(cat)}</h2><b class="nb">${vide(enCaisses([...g.values()].flatMap(v => v.lignes)))}</b></div>
         ${[...g.values()].sort((a, b) => a.nom.localeCompare(b.nom, 'fr')).map(v => `
-          <details class="variete"><summary><span>${esc(v.nom)}</span><small class="doux">${pluriel(v.magasins.length, 'commande')}</small><b class="nb">${kg(v.quantite)} ${v.unite}</b></summary>
-            <ul>${v.magasins.sort((a, b) => b[1] - a[1]).map(([m, q]) => `<li><span>${esc(m)}</span><span class="nb">${kg(q)} ${v.unite}</span></li>`).join('')}</ul></details>`).join('')}
+          <details class="variete"><summary><span>${esc(v.nom)}</span><small class="doux">${pluriel(v.magasins.length, 'commande')}</small><b class="nb">${vide(enCaisses(v.lignes))}</b></summary>
+            <ul>${v.magasins.sort((a, b) => b[1].quantite - a[1].quantite).map(([m, l]) => `<li><span>${esc(m)}</span><span class="nb">${vide(enCaisses([l]))}</span></li>`).join('')}</ul></details>`).join('')}
       </section>`).join('')}`;
 }
 
@@ -504,7 +602,9 @@ function chargement(c) {
       ${ordre.map(o => `<div class="bloc ${classe(o)}"><b>${esc(o.magasin)}</b><span>${enCaisses(o.lignes)}</span></div>`).join('')}
       <div class="bout porte">Porte</div></div>
     ${etat(c)}
-    <p class="somme">${hauteur(c) ? `<b class="hauteur" title="Nombre de caisses de haut">par ${hauteur(c)}</b>` : ''}<b>${enCaisses(toutes(c))}</b> à charger au total</p>
+    <p class="somme">${hauteur(c) ? `<b class="hauteur" title="Nombre de caisses de haut">par ${hauteur(c)}</b>` : ''}<b>${enCaisses(toutes(c))}</b> à charger au total
+      ${toutes(c).length ? (() => { const reste = toutes(c).filter(l => !l.charge);
+        return `<span class="reste ${reste.length ? '' : 'fini'}" aria-live="polite">${reste.length ? `Reste <b>${enCaisses(reste)}</b>` : 'Tout est chargé'}</span>`; })() : ''}</p>
     <ol class="liste">${ordre.map((o, i) => `
       <li class="carte magasin ${classe(o)}">
         <div class="tete">
@@ -664,7 +764,7 @@ const TABLEAUX = {
   commandes: ['Commandes', 'Une ligne par commande, avec son poids'],
   detail: ['Détail complet', 'Une ligne par variété commandée, avec le magasin et les dates'],
   extras: ['Les + et retours', 'Les caisses en plus et les caisses rendues'],
-  carnet: ['Liste des magasins', 'Interlocuteur, téléphone, dernier appel et note'],
+  carnet: ['Liste des magasins', 'Jours d’appel, interlocuteur, téléphone, dernier appel et note'],
 };
 const FILTRES = { magasins: 'Magasins', varietes: 'Variétés' };
 // Les choix restent en place tant que la page n'est pas rechargée.
@@ -836,8 +936,21 @@ vue.addEventListener('click', e => {
     choisies.clear();
     afficher();
   } else if (d.tri) {
-    triAppel = d.tri === 'appel';
+    parJour = d.tri === 'jour';
     afficher();
+  } else if (b.id === 'modifier-secteurs' || b.id === 'annuler-secteurs') {
+    legendeEdition = b.id === 'modifier-secteurs';
+    brouillon = null;
+    afficher();
+    if (legendeEdition) document.getElementById('texte-secteurs').focus();
+  } else if (d.voirJour !== undefined) {
+    jourVu = d.voirJour;
+    afficher();
+  } else if (d.jourAppel) {
+    const m = donnees.magasins.find(x => x.id === +d.magasin), j = d.jourAppel;
+    m.jours_appel = [...'12345'].filter(x => x === j ? !m.jours_appel.includes(j) : m.jours_appel.includes(x)).join('');
+    afficher();
+    agir('/api/magasins/' + m.id, 'PUT', { jours_appel: m.jours_appel });
   } else if (d.appele) {
     const m = donnees.magasins.find(x => x.id === +d.appele);
     m.dernier_appel = maintenant();
@@ -861,11 +974,12 @@ vue.addEventListener('click', e => {
     placer([o.id], '', 0);
     if (donnees.a_repartir.some(x => x.id === o.id)) dire(`${o.magasin} est de nouveau à répartir.`);
   } else if (d.limite) {
-    const c = camion(+d.limite), t = prompt(`Limite de poids du camion ${d.limite}, en kg (laisser vide pour aucune limite)`, c.limite ?? '');
+    const c = camion(+d.limite), t = prompt(`Limite de poids de ${nomCamion(c)}, en kg.\nElle servira pour tous les jours et ne pourra plus être changée.`, '');
     if (t === null) return;
     const v = t.replace(/kg/i, '').trim();
-    if (v && !(nombre(v) > 0)) return dire('Indiquez un poids en kilos.', true);
-    agir(`/api/camions/${jour}/${d.limite}`, 'PUT', { limite: v ? nombre(v) : null });
+    if (!(nombre(v) > 0)) return dire('Indiquez un poids en kilos.', true);
+    if (!confirm(`Fixer la limite de ${nomCamion(c)} à ${kg(nombre(v))} kg pour tous les jours ? Elle ne pourra plus être changée.`)) return;
+    agir(`/api/camions/${jour}/${d.limite}`, 'PUT', { limite: nombre(v) });
   } else if (d.terminer || d.reprendre) {
     const n = d.terminer || d.reprendre;
     b.disabled = true;
@@ -994,8 +1108,11 @@ vue.addEventListener('input', e => {
   else if (t.name === 'magasin') contact();
   else if (t.id === 'filtre') {
     filtre = t.value.trim();
-    const parId = new Map(donnees.magasins.map(m => [m.id, m]));
-    vue.querySelectorAll('.carnet tbody tr').forEach(l => { l.hidden = !visible(parId.get(+l.dataset.id)); });
+    filtrerCarnet();
+  } else if (t.id === 'texte-secteurs') brouillon = t.value;
+  else if (t.id === 'cherche-attente') {
+    chercheAttente = t.value.trim();
+    filtrerAttente();
   }
 });
 
@@ -1012,6 +1129,7 @@ vue.addEventListener('submit', e => {
   e.preventDefault();
   const suite = e.submitter?.name === 'suite';
   if (e.target.id === 'export') telecharger(e.target);
+  else if (e.target.id === 'form-secteurs') enregistrerSecteurs(e.target);
   else if (e.target.matches('.extra')) ajouterExtra(e.target);
   else if (e.target.id === 'magasin') enregistrerMagasin(e.target, suite); else enregistrer(e.target, suite);
 });
@@ -1020,7 +1138,7 @@ addEventListener('hashchange', () => { afficher(); scrollTo(0, 0); });
 
 // Les autres tablettes voient les changements en quelques secondes.
 setInterval(() => {
-  const ecrit = document.activeElement?.matches('#filtre, .extra input, select');
+  const ecrit = document.activeElement?.matches('#filtre, #cherche-attente, #texte-secteurs, .extra input, select');
   if (donnees && !document.hidden && !enCours && !saisie && !ecrit && !glisse) actualiser().catch(() => {});
 }, 5000);
 document.addEventListener('visibilitychange', () => {

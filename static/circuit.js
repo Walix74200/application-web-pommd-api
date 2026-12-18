@@ -79,11 +79,12 @@ function calculerManquants() {
 // ---------- Affichage ----------
 function afficher() {
   if (!donnees) return;
-  if (choix !== 'tous' && choix !== 'reglages' && !camion(choix)?.commandes.length) choix = 'tous';
+  if (!['tous', 'reglages', 'historique'].includes(choix) && !camion(choix)?.commandes.length) choix = 'tous';
   sessionStorage.setItem('circuit', choix);
   haut.innerHTML = enTete();
   const defile = panneau.scrollTop;
-  panneau.innerHTML = choix === 'reglages' ? vueReglages() : choix === 'tous' ? vueTous() : vueCamion(camion(choix));
+  panneau.innerHTML = choix === 'reglages' ? vueReglages() : choix === 'historique' ? vueHistorique()
+    : choix === 'tous' ? vueTous() : vueCamion(camion(choix));
   panneau.scrollTop = defile;
   dessiner();
   calculerManquants();
@@ -104,11 +105,104 @@ function enTete() {
     <div class="choix-camions">
       <button class="btn" data-voir="tous" aria-pressed="${choix === 'tous'}">Tous les camions</button>
       ${remplis().map(t => `<button class="btn camion-choix" style="--c:${teinte(t)}" data-voir="${t.numero}" aria-pressed="${choix === String(t.numero)}">${esc(nomCamion(t))} <small>· ${t.commandes.length}</small></button>`).join('')}
+      <button class="btn" data-voir="historique" aria-pressed="${choix === 'historique'}">Historique</button>
       <button class="btn" data-voir="reglages" aria-pressed="${choix === 'reglages'}">Réglages et livreurs</button>
     </div>`;
 }
 
+// ---------- Historique des tournées ----------
+// Chaque livraison marquée « livré » est notée telle quelle : on peut la retrouver et la télécharger.
+const histo = { du: decaler(aujourdhui(), -30), au: aujourdhui(), liste: null, erreur: '', ouverts: new Set() };
+async function chargerHistorique() {
+  try {
+    histo.liste = (await api(`/api/tournees/historique?du=${histo.du}&au=${histo.au}`)).tournees;
+    histo.erreur = '';
+  } catch (e) { histo.erreur = e.message; }
+  if (choix === 'historique') afficher();
+}
+const hh = h => h ? heure(enMinutes(h)) : '–';
+const ecartTexte = m => m === null || m === undefined ? '' : Math.abs(m) < 5 ? '<span class="a-l-heure">à l’heure</span>'
+  : m > 0 ? `<span class="en-retard">+${duree(m * 60)}</span>` : `<span class="en-avance">−${duree(-m * 60)}</span>`;
+function vueHistorique() {
+  const l = histo.liste;
+  return `
+    <form id="periode-histo" class="ligne champs-histo" novalidate>
+      <label>Du<input type="date" name="du" value="${histo.du}" max="${aujourdhui()}"></label>
+      <label>Au<input type="date" name="au" value="${histo.au}" max="${aujourdhui()}"></label>
+      <button class="btn">Afficher</button>
+    </form>
+    <p class="doux">Chaque magasin marqué « Livré » par un livreur est gardé ici. L’heure où il appuie sur « Livré » est l’heure d’arrivée, comparée à l’heure d’arrivée prévue. Rien ne change même si le magasin ou la tournée changent ensuite. « Imprimer la feuille » sort la tournée d’un camion sur une page ; pour la garder en PDF, choisissez « Enregistrer au format PDF » comme imprimante.</p>
+    ${histo.erreur ? `<p class="alerte">${esc(histo.erreur)}</p>` : !l ? '<p class="doux">Chargement…</p>'
+      : !l.length ? '<div class="carte vide"><p>Aucune livraison notée sur cette période.</p></div>'
+      : l.map(t => {
+        const cle = t.date + '|' + t.numero, ouvert = histo.ouverts.has(cle);
+        return `
+      <section class="carte histo">
+        <div class="tete"><h2>${enDate(t.date, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</h2><b>${esc(t.camion)}</b></div>
+        <p>${t.livreur ? 'Livreur : <b>' + esc(t.livreur) + '</b> · ' : ''}${pluriel(t.livres, 'magasin')} livré${t.livres > 1 ? 's' : ''} · <span class="nb">${t.caisses} caisses</span></p>
+        <p>Départ ${hh(t.depart)} · première arrivée ${hh(t.premiere)} · dernière arrivée ${hh(t.derniere)}${t.duree !== null ? ` · <b>${duree(t.duree * 60)}</b> depuis le départ` : ''}</p>
+        <p>${t.km !== null ? `<span class="nb">${km(t.km * 1000)}</span> de tournée` : ''}${t.retour_prevu ? ` · retour prévu ${hh(t.retour_prevu)}` : ''}${t.ecart !== null ? ` · écart moyen ${ecartTexte(t.ecart)}` : ''}</p>
+        <div class="ligne"><button class="btn principal" data-imprimer-histo="${cle}">Imprimer la feuille</button>
+          <button class="btn" data-histo="${cle}" aria-expanded="${ouvert}">${ouvert ? 'Masquer le détail' : 'Voir le détail'}</button></div>
+        ${ouvert ? `<ol class="histo-arrets">${t.arrets.map(a => `
+          <li><span class="num">${a.position}</span><div><b>${esc(a.magasin)}</b><small>${esc(a.adresse || '')}</small>
+            <small>Arrivée à <b>${hh(a.livre)}</b>${a.prevu ? ` · prévue à ${hh(a.prevu)} ${ecartTexte(enMinutes(a.livre) - enMinutes(a.prevu))}` : ''} · <span class="nb">${a.caisses} caisses</span>${a.km !== null ? ` · ${km(a.km * 1000)} depuis l’arrêt précédent` : ''}</small></div></li>`).join('')}</ol>` : ''}
+      </section>`; }).join('')}`;
+}
+
+// Feuille d'une tournée faite, sur le modèle de la feuille papier du camion.
+function feuilleHistorique(t) {
+  const rangs = Math.max(15, t.arrets.length), kgs = x => x ? kg(x) : '';
+  const article = e => `<li>${e.caisses === null ? '' : kg(e.caisses) + ' '}${esc(e.produit)}</li>`;
+  const ecart = a => a.prevu ? enMinutes(a.livre) - enMinutes(a.prevu) : null;
+  const signe = m => m === null ? '' : m === 0 ? 'à l’heure' : (m > 0 ? '+' : '−') + duree(Math.abs(m) * 60);
+  const infos = [
+    ['Départ', hh(t.depart)], ['1re arrivée', hh(t.premiere)], ['Dernière arrivée', hh(t.derniere)],
+    ['Durée', t.duree !== null ? duree(t.duree * 60) : '–'], ['Km', t.km !== null ? kg(t.km) : '–'], ['Retour prévu', hh(t.retour_prevu)],
+  ];
+  return `
+    <div class="f-tete"><div>JOUR : <b>${JOURS[rang(t.date)]} ${enDate(t.date, { day: '2-digit', month: '2-digit', year: 'numeric' })}</b></div>
+      <div>LIVREUR : <b>${esc(t.livreur || '')}</b></div><div>CAMION : <b>${esc(t.camion)}</b></div></div>
+    <table class="f-infos"><tr>${infos.map(([n]) => `<th>${n}</th>`).join('')}</tr><tr>${infos.map(([, v]) => `<td>${v}</td>`).join('')}</tr></table>
+    <table class="f-histo" style="--h:${Math.min(11.6, 168 / rangs)}mm">
+      <thead><tr><th>N°</th><th>NOM DU MAGASIN</th><th>KG</th><th>ARRIVÉE</th><th>PRÉVUE</th><th>SIGNATURE</th><th>COMMENTAIRES</th></tr></thead>
+      <tbody>${Array.from({ length: rangs }, (_, i) => {
+        const a = t.arrets[i];
+        return a ? `<tr><th>${a.position}</th><td>${esc(a.magasin)}</td><td>${kgs(a.kg)}</td><td><b>${hh(a.livre)}</b></td>
+          <td>${a.prevu ? hh(a.prevu) : ''}<small>${signe(ecart(a))}</small></td><td></td><td></td></tr>`
+          : `<tr><th>${i + 1}</th><td></td><td></td><td></td><td></td><td></td><td></td></tr>`; }).join('')}
+        <tr class="f-total"><th colspan="2">TOTAL · ${pluriel(t.livres, 'magasin')}</th><td>${kgs(t.kg)}</td><td class="f-vide" colspan="4">${t.caisses} caisses${t.ecart !== null ? ` · écart moyen ${signe(t.ecart)}` : ''}</td></tr></tbody></table>
+    <table class="f-extras"><thead><tr><th>les +</th><th>retours:</th></tr></thead>
+      <tbody><tr><td><ul>${t.extras.filter(e => e.sorte === 'plus').map(article).join('')}</ul></td><td><ul>${t.extras.filter(e => e.sorte === 'retour').map(article).join('')}</ul></td></tr></tbody></table>`;
+}
+
 const alerteDepot = () => donnees.depot ? '' : `<div class="carte attente-carte"><p><b>Indiquez d’abord le point de départ des camions</b> (votre entrepôt) : tous les trajets partent de là et y reviennent.</p><button class="btn principal" data-depot="1">Indiquer l’adresse</button></div>`;
+
+// Où en est le livreur : magasins livrés, dernier livré, prochain arrêt et avance ou retard sur l'heure prévue.
+const hm = texte => heure(enMinutes(texte.slice(11)));
+function avancement(t) {
+  const n = t.commandes.length, faits = t.commandes.filter(o => o.livre_a);
+  if (!n) return '';
+  const barre = `<div class="barre" role="progressbar" aria-valuemin="0" aria-valuemax="${n}" aria-valuenow="${faits.length}" aria-label="Magasins livrés"><i style="width:${faits.length / n * 100}%"></i></div>`;
+  if (faits.length === n) {
+    const dernier = faits.reduce((a, o) => o.livre_a > a.livre_a ? o : a);
+    return `<div class="suivi fini">${barre}<p><b>Tournée terminée</b> · ${n} / ${n} livrés · dernier à ${hm(dernier.livre_a)}</p></div>`;
+  }
+  if (!faits.length) {
+    return `<div class="suivi">${barre}<p>${donnees.date === aujourdhui() ? '<b>Pas encore commencé</b> · 0' : '0'} / ${n} livré</p></div>`;
+  }
+  const dernier = faits.reduce((a, o) => o.livre_a > a.livre_a ? o : a);
+  const reel = plan(t), prevu = plan({ ...t, commandes: t.commandes.map(o => ({ ...o, livre_a: null })) });
+  const i = t.commandes.indexOf(dernier), k = t.commandes.findIndex(o => !o.livre_a), prochain = t.commandes[k];
+  // Écart : heure où le dernier magasin a été marqué livré, comparée à l'heure où il devait être fini.
+  const ecart = prevu?.arrets[i] ? Math.round(enMinutes(dernier.livre_a.slice(11)) - prevu.arrets[i].depart) : null;
+  const etat = ecart === null ? '' : Math.abs(ecart) < 10 ? ' <span class="a-l-heure">à l’heure</span>'
+    : ecart > 0 ? ` <span class="en-retard">${duree(ecart * 60)} de retard</span>` : ` <span class="en-avance">${duree(-ecart * 60)} d’avance</span>`;
+  return `<div class="suivi en-route">${barre}
+    <p><b>${faits.length} / ${n} livrés</b>${etat}</p>
+    <p>Dernier : ${esc(dernier.magasin)} à ${hm(dernier.livre_a)}</p>
+    <p>Prochain : <b>${esc(prochain.magasin)}</b>${reel?.arrets[k] ? `, arrivée vers ${heure(reel.arrets[k].arrivee)}` : ''}</p></div>`;
+}
 
 function resume(t) {
   const h = plan(t);
@@ -124,6 +218,7 @@ function vueTous() {
         <div class="tete"><h2>${esc(nomCamion(t))}</h2><span class="nb">${pluriel(t.commandes.length, 'magasin')}</span></div>
         <p>${t.livreur ? 'Livreur : <b>' + esc(nomLivreur(t.livreur) || '?') + '</b>' : '<span class="alerte">Aucun livreur</span>'}</p>
         <p>${resume(t)}</p>
+        ${avancement(t)}
         ${sansAdresse(t).length ? `<p class="alerte">${pluriel(sansAdresse(t).length, 'magasin')} sans adresse</p>` : ''}
         <button class="btn principal" data-voir="${t.numero}">Voir et modifier la tournée</button>
       </section>`).join('')
@@ -191,7 +286,7 @@ function vueReglages() {
         <label>Temps passé dans chaque magasin (minutes)<input name="arret" inputmode="numeric" value="${donnees.arret}"></label>
         <label>Marge ajoutée aux temps de route (%)<input name="marge" inputmode="numeric" value="${donnees.marge}"></label>
         <button class="btn principal">Enregistrer</button></form>
-      <p class="doux">Les temps de route viennent d’OpenStreetMap pour une voiture, sans les bouchons. La marge tient compte d’un camion plus lent et de la circulation. Un temps sur place différent peut être donné à chaque magasin avec son adresse. Quand les livreurs marquent leurs livraisons, comparez les heures réelles aux heures prévues pour ajuster ces deux réglages.</p>
+
     </section>
     <section class="carte reglage">
       <h2>Adresses des magasins</h2>
@@ -206,7 +301,7 @@ function vueReglages() {
 function dessiner() {
   calque.clearLayers();
   const points = [];
-  const seul = choix !== 'tous' && choix !== 'reglages' ? camion(choix) : null;
+  const seul = /^\d+$/.test(choix) ? camion(choix) : null;
   for (const t of remplis()) {
     if (seul && t !== seul) continue;
     points.push(...dessinerTournee(calque, t, teinte(t), {
@@ -368,7 +463,20 @@ document.addEventListener('click', e => {
   if (!b || !donnees || b.closest('#dialogue')) return;
   const d = b.dataset;
   if (d.jour) changerJour(d.jour);
-  else if (d.voir) { choix = d.voir; afficher(); panneau.scrollTop = 0; }
+  else if (d.voir) {
+    choix = d.voir; afficher(); panneau.scrollTop = 0;
+    if (choix === 'historique') chargerHistorique();
+  } else if (d.imprimerHisto) {
+    const t = histo.liste.find(x => x.date + '|' + x.numero === d.imprimerHisto);
+    document.getElementById('feuille').innerHTML = feuilleHistorique(t);
+    const titre = document.title;
+    document.title = `Tournée ${t.camion} ${t.date}`; // nom proposé pour le PDF
+    print();
+    document.title = titre;
+  } else if (d.histo) {
+    if (histo.ouverts.has(d.histo)) histo.ouverts.delete(d.histo); else histo.ouverts.add(d.histo);
+    afficher();
+  }
   else if (d.depot) ouvrirLieu({ depot: true });
   else if (d.adresse) ouvrirLieu({ nom: d.adresse });
   else if (d.optimiser) optimiserCamion(camion(d.optimiser), b);
@@ -417,6 +525,14 @@ document.addEventListener('submit', async e => {
   const f = e.target;
   if (f.id === 'lieu') return;
   e.preventDefault();
+  if (f.id === 'periode-histo') {
+    const { du, au } = f.elements;
+    if (!du.value || !au.value) return dire('Choisissez les deux dates.', true);
+    if (du.value > au.value) return dire('La date de début est après la date de fin.', true);
+    Object.assign(histo, { du: du.value, au: au.value, liste: null });
+    afficher();
+    return chargerHistorique();
+  }
   if (f.id === 'temps') {
     const { arret, marge } = f.elements;
     if (!/^\d+$/.test(arret.value.trim()) || !/^\d+$/.test(marge.value.trim())) return dire('Indiquez des nombres entiers.', true);
@@ -466,6 +582,7 @@ setInterval(() => {
   try {
     recevoir(await api('/api/circuit/' + jour));
     afficher();
+    if (choix === 'historique') chargerHistorique();
   } catch (e) {
     panneau.innerHTML = `<div class="carte vide"><p>${esc(e.message)}</p><button class="btn" onclick="location.reload()">Réessayer</button></div>`;
   }

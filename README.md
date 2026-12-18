@@ -5,11 +5,11 @@ Dans ce projet j'ai pour objectif de créer une transition numérique d'une entr
 ## Fonctionnalités
 
 **Livraisons**
-- **Magasins** : liste des clients avec interlocuteur, téléphone, note et date du dernier appel (vert, jaune ou rouge selon son ancienneté).
+- **Magasins** : liste des clients avec interlocuteur, téléphone, note, date du dernier appel et jours où les appeler (lundi bleu, mardi vert, mercredi jaune, jeudi orange, vendredi rouge). Les magasins à appeler aujourd’hui sont en haut de la liste, avec une légende modifiable des secteurs de livraison.
 - **Commandes** : saisie en caisses avec conversion en kilos, et historique des commandes de chaque magasin.
-- **Répartition** : commandes à placer dans les camions, jour par jour, avec le poids total de chaque camion et une limite facultative.
-- **À préparer** : totaux par variété pour les magasins ou les jours choisis.
-- **Chargement** : ordre de chargement, cases à cocher, hauteur des piles, caisses supplémentaires et retours.
+- **Répartition** : commandes à placer dans les camions, jour par jour, avec une recherche par numéro de secteur, le poids total de chaque camion et sa limite de poids (fixée une fois pour toutes).
+- **À préparer** : nombre de caisses par variété pour les magasins ou les jours choisis.
+- **Chargement** : ordre de chargement, cases à cocher avec le nombre de caisses restant à charger, hauteur des piles, caisses supplémentaires et retours.
 - **Feuille de tournée** imprimable au format A4 pour chaque camion.
 - **Export Excel** filtrable par période, magasin et variété.
 
@@ -19,6 +19,8 @@ Dans ce projet j'ai pour objectif de créer une transition numérique d'une entr
 - Heure de départ, heures d'arrivée prévues à chaque magasin et heure de retour, avec un temps sur place et une marge réglables.
 - Carte de toutes les tournées du jour.
 - Un code d'accès par livreur : chacun voit seulement sa tournée, ouvre la navigation (Google Maps ou Waze) et marque ses livraisons ; les heures suivantes sont recalculées.
+- Suivi de l'avancement de chaque camion pour l'administrateur : magasins livrés, dernier et prochain arrêt, avance ou retard.
+- Historique des tournées : chaque livraison est conservée (heure d'arrivée réelle et prévue, adresse, kilos, kilomètres), avec une feuille imprimable ou enregistrable en PDF pour chaque camion.
 
 Les modifications sont visibles sur les autres appareils en quelques secondes.
 

@@ -75,7 +75,7 @@ class Camion(db.Model):
     date = db.Column(db.String(10), nullable=False, index=True)
     numero = db.Column(db.Integer, nullable=False)
     nom = db.Column(db.String(60), nullable=False, default='')  # vide : garde le dernier nom donné avant ce jour
-    limite = db.Column(db.Float)  # kg, facultative : simple avertissement
+    limite = db.Column(db.Float)  # ancienne limite du jour ; la limite est maintenant celle du camion (réglage « limites »)
     # Vides : on garde ceux du même camion les jours précédents.
     depart = db.Column(db.String(5))  # HH:MM
     livreur = db.Column(db.Integer)  # id d'un livreur ; 0 = personne
@@ -137,6 +137,31 @@ class Magasin(db.Model):
     lat = db.Column(db.Float)
     lng = db.Column(db.Float)
     arret = db.Column(db.Integer)  # minutes sur place ; vide = durée par défaut
+    jours_appel = db.Column(db.String(5), nullable=False, default='', server_default='')  # « 14 » = lundi et jeudi
+
+
+class Passage(db.Model):
+    """Historique : une livraison faite, figée au moment où le livreur l'a marquée « livré ».
+    Changer ensuite un magasin, un livreur ou un réglage ne modifie pas ce qui a été noté."""
+    __tablename__ = 'passages'
+    id = db.Column(db.Integer, primary_key=True)
+    commande_id = db.Column(db.Integer, unique=True, nullable=False)
+    date = db.Column(db.String(10), nullable=False, index=True)
+    numero = db.Column(db.Integer, nullable=False)
+    camion = db.Column(db.String(60), nullable=False, default='')
+    livreur = db.Column(db.String(60), nullable=False, default='')
+    depart = db.Column(db.String(5))  # heure de départ du dépôt
+    position = db.Column(db.Integer, nullable=False)
+    magasin = db.Column(db.String(100), nullable=False)
+    adresse = db.Column(db.String(200), nullable=False, default='')
+    caisses = db.Column(db.Float, nullable=False, default=0)
+    kg = db.Column(db.Float, nullable=False, default=0)
+    prevu = db.Column(db.String(5))  # heure d'arrivée prévue par le calcul de la tournée
+    livre = db.Column(db.String(5), nullable=False)  # heure d'arrivée : quand le livreur a marqué « livré »
+    km = db.Column(db.Float)  # depuis l'arrêt précédent (ou le dépôt)
+    route = db.Column(db.Integer)  # minutes de route depuis l'arrêt précédent, marge comprise
+    km_tournee = db.Column(db.Float)  # toute la tournée, retour au dépôt compris
+    retour_prevu = db.Column(db.String(5))
 
 
 class Livreur(db.Model):
@@ -151,6 +176,23 @@ class Reglage(db.Model):
     __tablename__ = 'reglages'
     cle = db.Column(db.String(50), primary_key=True)
     valeur = db.Column(db.Text, nullable=False)
+
+
+def limites():
+    """Limite de poids de chaque camion, en kg : la même tous les jours."""
+    reglage = db.session.get(Reglage, 'limites')
+    return {int(n): kg for n, kg in json.loads(reglage.valeur).items()} if reglage else {}
+
+
+def reprendre_limites():
+    """Avant, la limite se choisissait jour par jour : chaque camion garde la dernière choisie."""
+    if db.session.get(Reglage, 'limites'):
+        return
+    trouvees = {}
+    for c in Camion.query.filter(Camion.limite.isnot(None), Camion.numero != A_REPARTIR).order_by(Camion.date):
+        trouvees[str(c.numero)] = c.limite
+    db.session.add(Reglage(cle='limites', valeur=json.dumps(trouvees)))
+    db.session.commit()
 
 
 def ajouter_colonnes():
@@ -213,6 +255,7 @@ with app.app_context():
     ajouter_colonnes()
     centraliser_commandes()
     convertir_lignes()
+    reprendre_limites()
     if not Item.query.first():
         db.session.add_all(Item(**p) for p in PRODUITS)
     cle = db.session.get(Reglage, 'secret_key')
@@ -421,13 +464,13 @@ def nom_camion(numero, jour, noms):
     return next((c.nom for c in noms if c.numero == numero and c.date <= jour), '')
 
 
-def camions_json(jour, existants, noms):
+def camions_json(jour, existants, noms, poids_max):
     """Les camions d'un jour. Un camion sans nom ce jour-là garde le dernier nom donné avant."""
     numeros = range(1, max([CAMIONS_PAR_DEFAUT, *existants]) + 1)
     return [{
         'numero': n,
         'nom': nom_camion(n, jour, noms),
-        'limite': existants[n].limite if n in existants else None,
+        'limite': poids_max.get(n),
         'commandes': commandes_json(existants.get(n)),
         'extras': [{'sorte': e.sorte, 'produit': e.produit, 'caisses': e.caisses}
                    for e in existants[n].extras] if n in existants else [],
@@ -441,15 +484,17 @@ def journee(jour):
     semaine = {(lundi + timedelta(days=i)).isoformat(): {} for i in range(7)}
     for c in Camion.query.filter(Camion.date.in_(semaine), Camion.numero != A_REPARTIR):
         semaine[c.date][c.numero] = c
-    noms = noms_camions(max(semaine))
+    noms, poids_max = noms_camions(max(semaine)), limites()
     return {
         'date': jour,
         'par_defaut': CAMIONS_PAR_DEFAUT,
         'a_repartir': commandes_json(Camion.query.filter_by(date='', numero=A_REPARTIR).first()),
-        'jours': {j: camions_json(j, existants, noms) for j, existants in semaine.items()},
+        'jours': {j: camions_json(j, existants, noms, poids_max) for j, existants in semaine.items()},
         'magasins': [{'id': m.id, 'nom': m.nom, 'interlocuteur': m.interlocuteur, 'telephone': m.telephone,
-                      'note': m.note, 'dernier_appel': m.dernier_appel, 'adresse': m.adresse}
+                      'note': m.note, 'dernier_appel': m.dernier_appel, 'adresse': m.adresse,
+                      'jours_appel': m.jours_appel}
                      for m in sorted(Magasin.query, key=lambda m: m.nom.casefold())],
+        'secteurs': (db.session.get(Reglage, 'secteurs') or Reglage(valeur='')).valeur,
     }
 
 
@@ -665,7 +710,14 @@ def regler_camion(jour, numero):
     if 'nom' in data:
         camion.nom = lire_note(data['nom'], 60) or f'Camion {numero}'
     if 'limite' in data:
-        camion.limite = None if data['limite'] in (None, '') else lire_nombre(data['limite'], 'Limite de poids')
+        # Une fois choisie, la limite d'un camion ne change plus.
+        poids_max = limites()
+        if numero in poids_max:
+            abort(409, f'La limite de ce camion est déjà fixée à {poids_max[numero]:g} kg.')
+        if data['limite'] in (None, ''):
+            abort(400, 'Indiquez la limite de poids.')
+        poids_max[numero] = lire_nombre(data['limite'], 'Limite de poids')
+        regler('limites', json.dumps({str(n): kg for n, kg in poids_max.items()}))
     return valider(camion.date)
 
 
@@ -747,6 +799,11 @@ def remplir_magasin(magasin, data):
         magasin.interlocuteur = lire_note(data['interlocuteur'], 100)
     if 'dernier_appel' in data:
         magasin.dernier_appel = lire_appel(data['dernier_appel'])
+    if 'jours_appel' in data:
+        jours = data['jours_appel']
+        if not isinstance(jours, str) or not set(jours) <= set('12345'):
+            abort(400, "Jours d'appel invalides.")
+        magasin.jours_appel = ''.join(sorted(set(jours)))
     if 'adresse' in data:
         adresse = lire_note(data['adresse'])
         if adresse != magasin.adresse:  # une nouvelle adresse est à replacer sur la carte
@@ -807,6 +864,17 @@ def modifier_magasin(magasin_id):
     jour = jour_affiche()
     remplir_magasin(get_magasin(magasin_id), corps())
     return valider(jour)
+
+
+@app.put('/api/secteurs')
+def modifier_secteurs():
+    """Légende des secteurs de livraison : un texte libre, une ligne par secteur."""
+    texte = corps().get('texte')
+    if not isinstance(texte, str):
+        abort(400, 'Données invalides.')
+    lignes = [' '.join(l.split())[:200] for l in texte.splitlines()]
+    regler('secteurs', '\n'.join(l for l in lignes if l)[:5000])
+    return valider(jour_affiche())
 
 
 @app.delete('/api/magasins/<int:magasin_id>')
@@ -1105,8 +1173,122 @@ def livrer(commande_id):
         abort(403, "Ce magasin n'est plus dans votre tournée.")
     data = corps()
     commande.livre_a = lire_appel(data.get('heure')) if data.get('livre') is True else None
+    Passage.query.filter_by(commande_id=commande.id).delete()
+    if commande.livre_a:
+        archiver(commande, g.livreur.nom)
     db.session.commit()
     return tournees_livreur()
+
+
+# ----------------------
+# HISTORIQUE DES TOURNÉES
+# ----------------------
+
+def en_heure(minutes):
+    minutes = round(minutes) % (24 * 60)
+    return f'{minutes // 60:02d}:{minutes % 60:02d}'
+
+
+def plan_tournee(camion, reglages, mags, depart):
+    """Heures prévues comme sur l'écran Circuit, sans tenir compte des livraisons déjà faites.
+    Renvoie {commande_id: (arrivée en minutes, mètres, minutes de route)}, l'heure de retour et les km, ou None."""
+    commandes = sorted(camion.commandes, key=lambda o: o.position)
+    arrets = [mags.get(o.magasin.casefold()) for o in commandes]
+    trajet = json.loads(camion.trajet) if camion.trajet else None
+    if not depart or not trajet or trajet.get('cle') != cle_trajet(reglages['depot'], arrets):
+        return None
+    marge, legs, distances = 1 + reglages['marge'] / 100, trajet['legs'], trajet['distances']
+    h, m = map(int, depart.split(':'))
+    temps, i, prevus = h * 60 + m, 0, {}
+    for o, lieu in zip(commandes, arrets):
+        if not lieu or lieu.lat is None:
+            continue
+        route = legs[i] / 60 * marge
+        prevus[o.id] = (temps + route, distances[i], route)
+        temps += route + (lieu.arret if lieu.arret is not None else reglages['arret'])
+        i += 1
+    return prevus, temps + legs[i] / 60 * marge, sum(distances) / 1000
+
+
+def archiver(commande, livreur, reglages=None, mags=None):
+    """Note la livraison dans l'historique, avec tout ce qu'il faut pour la retrouver plus tard."""
+    camion = commande.camion
+    reglages, mags = reglages or reglages_circuit(), mags if mags is not None else lieux()
+    her = heritage(camion.date)
+    depart = herite(her['departs'], 'depart', camion.numero, camion.date)
+    plan = plan_tournee(camion, reglages, mags, depart)
+    prevu = plan and plan[0].get(commande.id)
+    lieu = mags.get(commande.magasin.casefold())
+    db.session.add(Passage(
+        commande_id=commande.id, date=camion.date, numero=camion.numero,
+        camion=nom_camion(camion.numero, camion.date, her['noms']) or f'Camion {camion.numero}',
+        livreur=livreur or '', depart=depart, position=commande.position, magasin=commande.magasin,
+        adresse=lieu.adresse if lieu else '',
+        caisses=round(sum(l.quantite / l.kg_caisse for l in commande.lignes if l.kg_caisse), 2),
+        kg=round(sum(l.quantite for l in commande.lignes if l.unite == 'kg'), 2),
+        prevu=en_heure(prevu[0]) if prevu else None, livre=commande.livre_a[11:16],
+        km=round(prevu[1] / 1000, 1) if prevu else None, route=round(prevu[2]) if prevu else None,
+        km_tournee=round(plan[2], 1) if plan else None, retour_prevu=en_heure(plan[1]) if plan else None))
+
+
+def completer_historique():
+    """Livraisons marquées avant que l'historique existe : on les note maintenant."""
+    notees = {p.commande_id for p in Passage.query.with_entities(Passage.commande_id)}
+    manquantes = [o for o in Commande.query.filter(Commande.livre_a.isnot(None)) if o.id not in notees]
+    if manquantes:
+        reglages, mags, noms = reglages_circuit(), lieux(), {l.id: l.nom for l in Livreur.query}
+        for o in manquantes:
+            archiver(o, noms.get(livreur_de(o.camion), ''), reglages, mags)
+        db.session.commit()
+
+
+def minutes(heure):
+    return int(heure[:2]) * 60 + int(heure[3:5]) if heure else None
+
+
+def historique_tournees(du, au):
+    """Les livraisons faites entre deux dates, regroupées par tournée (un camion, un jour)."""
+    completer_historique()
+    passages = (Passage.query.filter(Passage.date.between(du, au))
+                .order_by(Passage.date.desc(), Passage.numero, Passage.position).all())
+    tournees = {}
+    for p in passages:
+        tournees.setdefault((p.date, p.numero), []).append(p)
+    camions = {(c.date, c.numero): c for c in Camion.query.filter(Camion.date.between(du, au), Camion.numero != A_REPARTIR)}
+    resultat = []
+    for (jour, numero), ps in tournees.items():
+        camion = camions.get((jour, numero))
+        ps.sort(key=lambda p: p.livre)
+        dernier = ps[-1]
+        ecarts = [minutes(p.livre) - minutes(p.prevu) for p in ps if p.prevu]
+        resultat.append({
+            'date': jour, 'numero': numero, 'camion': dernier.camion, 'livreur': dernier.livreur,
+            'depart': dernier.depart, 'livres': len(ps), 'premiere': ps[0].livre, 'derniere': dernier.livre,
+            # Du départ du dépôt jusqu'à la dernière livraison notée.
+            'duree': minutes(dernier.livre) - minutes(dernier.depart) if dernier.depart else None,
+            'km': dernier.km_tournee, 'retour_prevu': dernier.retour_prevu,
+            'ecart': round(sum(ecarts) / len(ecarts)) if ecarts else None,
+            'caisses': round(sum(p.caisses for p in ps), 2), 'kg': round(sum(p.kg for p in ps), 2),
+            'extras': [{'sorte': e.sorte, 'produit': e.produit, 'caisses': e.caisses} for e in camion.extras] if camion else [],
+            'arrets': [{'position': p.position, 'magasin': p.magasin, 'adresse': p.adresse, 'caisses': p.caisses,
+                        'kg': p.kg, 'prevu': p.prevu, 'livre': p.livre, 'km': p.km, 'route': p.route}
+                       for p in sorted(ps, key=lambda p: p.position)],
+        })
+    return resultat
+
+
+def periode_historique():
+    au = lire_date(request.args.get('au'))
+    du = lire_date(request.args.get('du') or (date.fromisoformat(au) - timedelta(days=30)).isoformat())
+    if du > au:
+        abort(400, 'La date de début est après la date de fin.')
+    return du, au
+
+
+@app.get('/api/tournees/historique')
+def lire_historique_tournees():
+    du, au = periode_historique()
+    return jsonify(du=du, au=au, tournees=historique_tournees(du, au))
 
 
 # ----------------------
@@ -1223,8 +1405,9 @@ def exporter():
         'extras': lambda: (
             'Les + et retours', ['Date livraison', 'Jour livraison', 'Type', 'Variété', 'Caisses'], extras_par_jour(), None),
         'carnet': lambda: (
-            'Liste des magasins', ['Magasin', 'Interlocuteur', 'Téléphone', 'Dernier appel', 'Note'],
-            [[m.nom, m.interlocuteur, m.telephone, jour((m.dernier_appel or '')[:10]), m.note]
+            'Liste des magasins', ['Magasin', "Jours d'appel", 'Interlocuteur', 'Téléphone', 'Dernier appel', 'Note'],
+            [[m.nom, ', '.join(JOURS[int(j) - 1] for j in m.jours_appel), m.interlocuteur, m.telephone,
+              jour((m.dernier_appel or '')[:10]), m.note]
              for m in sorted(Magasin.query, key=lambda m: m.nom.casefold()) if garde('magasins', m.nom)], None),
     }
     def sans_pieces(titre, colonnes, rangs, bas):
