@@ -1,11 +1,14 @@
+import hmac
+import json
 import math
 import os
+import re
 import secrets
 import time
 import uuid
 from datetime import date, datetime, timedelta
 
-from flask import Flask, abort, jsonify, redirect, render_template, request, send_file, session, url_for
+from flask import Flask, abort, g, jsonify, redirect, render_template, request, send_file, session, url_for
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import event
 from sqlalchemy.engine import Engine
@@ -73,6 +76,10 @@ class Camion(db.Model):
     numero = db.Column(db.Integer, nullable=False)
     nom = db.Column(db.String(60), nullable=False, default='')  # vide : garde le dernier nom donné avant ce jour
     limite = db.Column(db.Float)  # kg, facultative : simple avertissement
+    # Vides : on garde ceux du même camion les jours précédents.
+    depart = db.Column(db.String(5))  # HH:MM
+    livreur = db.Column(db.Integer)  # id d'un livreur ; 0 = personne
+    trajet = db.Column(db.Text)  # itinéraire calculé (JSON), valable tant que les arrêts ne changent pas
     commandes = db.relationship('Commande', back_populates='camion', order_by='Commande.position', lazy='selectin',
                                 cascade='all, delete-orphan')
     extras = db.relationship('Extra', order_by='Extra.id', lazy='selectin', cascade='all, delete-orphan')
@@ -98,6 +105,8 @@ class Commande(db.Model):
     jour = db.Column(db.String(10), nullable=False, default='', server_default='')  # date de la commande
     note = db.Column(db.String(200), nullable=False, default='', server_default='')
     termine = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))
+    fixe = db.Column(db.Boolean, nullable=False, default=False, server_default=db.text('0'))  # garde sa place au calcul
+    livre_a = db.Column(db.String(16))  # heure où le livreur l'a marquée livrée
     camion = db.relationship('Camion', back_populates='commandes')
     lignes = db.relationship('Ligne', back_populates='commande', order_by='Ligne.id', lazy='selectin',
                              cascade='all, delete-orphan')
@@ -124,6 +133,18 @@ class Magasin(db.Model):
     note = db.Column(db.String(200), nullable=False, default='')
     interlocuteur = db.Column(db.String(100), nullable=False, default='', server_default='')
     dernier_appel = db.Column(db.String(16))  # AAAA-MM-JJ, suivi de THH:MM si l'heure est connue
+    adresse = db.Column(db.String(200), nullable=False, default='', server_default='')
+    lat = db.Column(db.Float)
+    lng = db.Column(db.Float)
+    arret = db.Column(db.Integer)  # minutes sur place ; vide = durée par défaut
+
+
+class Livreur(db.Model):
+    """Un livreur ne voit que les tournées des camions qui lui sont confiés."""
+    __tablename__ = 'livreurs'
+    id = db.Column(db.Integer, primary_key=True)
+    nom = db.Column(db.String(60), nullable=False)
+    code = db.Column(db.String(64), nullable=False, unique=True)  # empreinte du code d'accès
 
 
 class Reglage(db.Model):
@@ -209,15 +230,32 @@ with app.app_context():
 echecs = []  # heures des derniers codes refusés
 
 
+PAGES_LIVREUR = {'page_livreur', 'tournees_livreur', 'livrer'}
+
+
+def empreinte(code):
+    """Les codes des livreurs sont gardés sous forme d'empreinte : on retrouve le livreur sans stocker son code."""
+    return hmac.new(app.secret_key.encode(), code.encode(), 'sha256').hexdigest()
+
+
 @app.before_request
 def verifier_acces():
-    if request.endpoint in ('connexion', 'static'):
+    g.livreur = None
+    if request.endpoint in ('connexion', 'deconnexion', 'static'):
         return None
     code = db.session.get(Reglage, 'code_acces')
     # Changer le code déconnecte toutes les tablettes.
     if code and session.get('acces') == code.valeur[-16:]:
         return None
-    if request.method == 'GET' and request.endpoint in ('accueil', 'livraison'):
+    livreur = db.session.get(Livreur, session['livreur']) if type(session.get('livreur')) is int else None
+    if livreur and session.get('jeton') == livreur.code[-16:]:
+        g.livreur = livreur
+        if request.endpoint in PAGES_LIVREUR:
+            return None
+        if request.method == 'GET' and not request.path.startswith('/api/'):
+            return redirect(url_for('page_livreur'))
+        return jsonify(erreur="Cette page est réservée à l'administrateur."), 403
+    if request.method == 'GET' and request.endpoint in ('accueil', 'livraison', 'circuit', 'page_livreur'):
         return redirect(url_for('connexion'))
     return jsonify(erreur='Session expirée, reconnectez-vous.'), 401
 
@@ -242,9 +280,16 @@ def connexion():
         elif len(echecs) >= 20:
             erreur = "Trop d'essais. Réessayez dans 5 minutes."
         elif not check_password_hash(code.valeur, saisi):
+            livreur = Livreur.query.filter_by(code=empreinte(saisi)).first() if saisi else None
+            if livreur:
+                session.clear()
+                session.permanent = True
+                session.update(livreur=livreur.id, jeton=livreur.code[-16:])
+                return redirect(url_for('page_livreur'))
             echecs.append(maintenant)
             erreur = 'Code incorrect.'
         if not erreur:
+            session.clear()
             session.permanent = True
             session['acces'] = code.valeur[-16:]
             return redirect(url_for('accueil'))
@@ -265,11 +310,27 @@ def livraison():
     return render_template('livraison.html')
 
 
+@app.get('/circuit')
+def circuit():
+    return render_template('circuit.html')
+
+
+@app.get('/livreur')
+def page_livreur():
+    return render_template('livreur.html', nom=g.livreur.nom if g.livreur else '')
+
+
+@app.get('/deconnexion')
+def deconnexion():
+    session.clear()
+    return redirect(url_for('connexion'))
+
+
 @app.context_processor
 def version_fichiers():
     """Force les tablettes à recharger le style et le script après une mise à jour."""
     return {'version': int(max(os.path.getmtime(os.path.join(DOSSIER, 'static', f))
-                               for f in ('livraison.css', 'livraison.js')))}
+                               for f in ('livraison.css', 'livraison.js', 'itineraire.js', 'circuit.js', 'livreur.js')))}
 
 
 @app.errorhandler(HTTPException)
@@ -387,7 +448,7 @@ def journee(jour):
         'a_repartir': commandes_json(Camion.query.filter_by(date='', numero=A_REPARTIR).first()),
         'jours': {j: camions_json(j, existants, noms) for j, existants in semaine.items()},
         'magasins': [{'id': m.id, 'nom': m.nom, 'interlocuteur': m.interlocuteur, 'telephone': m.telephone,
-                      'note': m.note, 'dernier_appel': m.dernier_appel}
+                      'note': m.note, 'dernier_appel': m.dernier_appel, 'adresse': m.adresse}
                      for m in sorted(Magasin.query, key=lambda m: m.nom.casefold())],
     }
 
@@ -525,7 +586,8 @@ def repartir():
         renumeroter(restantes)
         for ligne in commande.lignes:  # ce qui était dans l'autre camion est à recharger
             ligne.charge = False
-        commande.termine = False
+        commande.termine = commande.fixe = False
+        commande.livre_a = None
     return valider(jour)
 
 
@@ -685,6 +747,37 @@ def remplir_magasin(magasin, data):
         magasin.interlocuteur = lire_note(data['interlocuteur'], 100)
     if 'dernier_appel' in data:
         magasin.dernier_appel = lire_appel(data['dernier_appel'])
+    if 'adresse' in data:
+        adresse = lire_note(data['adresse'])
+        if adresse != magasin.adresse:  # une nouvelle adresse est à replacer sur la carte
+            magasin.lat = magasin.lng = None
+        magasin.adresse = adresse
+    if 'lat' in data or 'lng' in data:
+        magasin.lat, magasin.lng = lire_position(data)
+    if 'arret' in data:
+        magasin.arret = lire_minutes(data['arret'], "Temps d'arrêt", vide=True)
+
+
+def lire_position(data):
+    """Latitude et longitude, ou les deux vides."""
+    lat, lng = data.get('lat'), data.get('lng')
+    if lat is None and lng is None:
+        return None, None
+    if not all(type(x) in (int, float) and math.isfinite(x) for x in (lat, lng)) or abs(lat) > 90 or abs(lng) > 180:
+        abort(400, 'Position invalide.')
+    return round(lat, 6), round(lng, 6)
+
+
+def lire_minutes(valeur, nom, vide=False, maxi=600):
+    if vide and valeur in (None, ''):
+        return None
+    try:
+        minutes = int(str(valeur).strip())
+    except ValueError:
+        abort(400, f'{nom} : indiquez un nombre de minutes.')
+    if not 0 <= minutes <= maxi:
+        abort(400, f'{nom} : nombre hors limites.')
+    return minutes
 
 
 @app.get('/api/historique')
@@ -722,6 +815,298 @@ def supprimer_magasin(magasin_id):
     jour = jour_affiche()
     db.session.delete(get_magasin(magasin_id))
     return valider(jour)
+
+
+# ----------------------
+# CIRCUIT : itinéraire de chaque camion
+# ----------------------
+# Les calculs de trajets se font dans le navigateur (service gratuit OSRM) ;
+# le serveur garde le résultat tant que les arrêts ne changent pas.
+
+ARRET_DEFAUT, MARGE_DEFAUT = 15, 10  # minutes passées par magasin ; % ajouté aux temps de route
+HEURE = re.compile(r'([01]\d|2[0-3]):[0-5]\d')
+
+
+def reglages_circuit():
+    r = {x.cle: x.valeur for x in Reglage.query.filter(Reglage.cle.in_(('depot', 'arret', 'marge')))}
+    return {'depot': json.loads(r['depot']) if 'depot' in r else None,
+            'arret': int(r.get('arret', ARRET_DEFAUT)), 'marge': int(r.get('marge', MARGE_DEFAUT))}
+
+
+def regler(cle, valeur):
+    reglage = db.session.get(Reglage, cle) or Reglage(cle=cle)
+    reglage.valeur = str(valeur)
+    db.session.add(reglage)
+
+
+def herites(colonne, jusque):
+    """Les camions où ce réglage a été choisi, du plus récent au plus ancien."""
+    return (Camion.query.filter(colonne.isnot(None), Camion.date <= jusque, Camion.numero != A_REPARTIR)
+            .order_by(Camion.date.desc()).all())
+
+
+def herite(liste, attribut, numero, jour):
+    """Le réglage du camion ce jour-là, sinon le dernier choisi avant pour le même camion."""
+    return next((getattr(c, attribut) for c in liste if c.numero == numero and c.date <= jour), None)
+
+
+def heritage(jusque):
+    return {'noms': noms_camions(jusque), 'departs': herites(Camion.depart, jusque),
+            'livreurs': herites(Camion.livreur, jusque)}
+
+
+def lieux():
+    return {m.nom.casefold(): m for m in Magasin.query}
+
+
+def lieu_json(m):
+    return {'id': m.id, 'nom': m.nom, 'adresse': m.adresse, 'lat': m.lat, 'lng': m.lng, 'arret': m.arret,
+            'telephone': m.telephone, 'interlocuteur': m.interlocuteur}
+
+
+def cle_trajet(depot, arrets):
+    """Les points du trajet au format du calculateur : dépôt, magasins placés sur la carte, retour au dépôt."""
+    places = [m for m in arrets if m and m.lat is not None]
+    if not depot or not places:
+        return None
+    d = f'{depot["lng"]:.5f},{depot["lat"]:.5f}'
+    return ';'.join([d, *(f'{m.lng:.5f},{m.lat:.5f}' for m in places), d])
+
+
+def tournee_json(camion, numero, jour, mags, reglages, her):
+    commandes = sorted(camion.commandes, key=lambda o: o.position) if camion else []
+    arrets = [mags.get(o.magasin.casefold()) for o in commandes]
+    cle = cle_trajet(reglages['depot'], arrets)
+    trajet = json.loads(camion.trajet) if camion and camion.trajet else None
+    return {
+        'numero': numero,
+        'nom': nom_camion(numero, jour, her['noms']),
+        'depart': herite(her['departs'], 'depart', numero, jour),
+        'livreur': herite(her['livreurs'], 'livreur', numero, jour) or None,
+        'cle': cle,
+        'trajet': trajet if trajet and trajet.get('cle') == cle else None,
+        'commandes': [{
+            'id': o.id, 'magasin': o.magasin, 'position': o.position, 'termine': o.termine, 'fixe': o.fixe,
+            'livre_a': o.livre_a, 'note': o.note, 'lieu': lieu_json(m) if m else None,
+            'lignes': [{'produit': l.produit, 'quantite': l.quantite, 'kg_caisse': l.kg_caisse, 'unite': l.unite,
+                        'charge': l.charge} for l in o.lignes],
+        } for o, m in zip(commandes, arrets)],
+    }
+
+
+def circuit_json(jour):
+    lundi = date.fromisoformat(jour)
+    lundi -= timedelta(days=lundi.weekday())
+    semaine = [(lundi + timedelta(days=i)).isoformat() for i in range(7)]
+    compte = dict(db.session.execute(
+        db.select(Camion.date, db.func.count(Commande.id)).select_from(Camion).join(Commande)
+        .filter(Camion.date.in_(semaine), Camion.numero != A_REPARTIR).group_by(Camion.date)).all())
+    existants = {c.numero: c for c in Camion.query.filter_by(date=jour) if c.numero != A_REPARTIR}
+    reglages, mags, her = reglages_circuit(), lieux(), heritage(jour)
+    return {
+        'date': jour,
+        'semaine': {j: compte.get(j, 0) for j in semaine},
+        **reglages,
+        'livreurs': [{'id': l.id, 'nom': l.nom} for l in sorted(Livreur.query, key=lambda l: l.nom.casefold())],
+        'camions': [tournee_json(existants.get(n), n, jour, mags, reglages, her)
+                    for n in range(1, max([CAMIONS_PAR_DEFAUT, *existants]) + 1)],
+        'magasins': [lieu_json(m) for m in sorted(mags.values(), key=lambda m: m.nom.casefold())],
+    }
+
+
+def circuit_valide(jour, **plus):
+    db.session.commit()
+    return jsonify({**circuit_json(jour), **plus})
+
+
+def jour_circuit():
+    return lire_date(request.args.get('jour'))
+
+
+@app.get('/api/circuit/<jour>')
+def lire_circuit(jour):
+    return jsonify(circuit_json(lire_date(jour)))
+
+
+def camion_circuit(jour, numero):
+    if numero == A_REPARTIR:
+        abort(400, "Ce camion n'existe pas.")
+    return get_camion(jour, numero)
+
+
+@app.put('/api/circuit/<jour>/<int:numero>')
+def regler_tournee(jour, numero):
+    """Heure de départ et livreur. Les jours suivants les reprennent tant qu'on ne les change pas."""
+    jour, data = lire_date(jour), corps()
+    camion = camion_circuit(jour, numero)
+    if 'depart' in data:
+        if not isinstance(data['depart'], str) or not HEURE.fullmatch(data['depart']):
+            abort(400, 'Heure de départ invalide.')
+        camion.depart = data['depart']
+    if 'livreur' in data:
+        livreur = data['livreur']
+        if livreur not in (0, None) and not (type(livreur) is int and db.session.get(Livreur, livreur)):
+            abort(400, "Ce livreur n'existe plus.")
+        camion.livreur = livreur or 0
+    return circuit_valide(jour)
+
+
+@app.put('/api/circuit/<jour>/<int:numero>/ordre')
+def ordonner_tournee(jour, numero):
+    jour = lire_date(jour)
+    camion = camion_circuit(jour, numero)
+    par_id = {c.id: c for c in camion.commandes}
+    ids = corps().get('ids')
+    if not isinstance(ids, list) or sorted(ids, key=str) != sorted(par_id, key=str):
+        abort(409, 'La liste des magasins vient de changer. Réessayez.')
+    renumeroter([par_id[i] for i in ids])
+    return circuit_valide(jour)
+
+
+@app.put('/api/circuit/<jour>/<int:numero>/trajet')
+def garder_trajet(jour, numero):
+    jour, data = lire_date(jour), corps()
+    camion = camion_circuit(jour, numero)
+    mags = lieux()
+    cle = cle_trajet(reglages_circuit()['depot'],
+                     [mags.get(o.magasin.casefold()) for o in sorted(camion.commandes, key=lambda o: o.position)])
+    if not cle or data.get('cle') != cle:
+        abort(409, "Les arrêts viennent de changer : l'itinéraire va être recalculé.")
+    n = cle.count(';')
+    legs, distances, geometrie = data.get('legs'), data.get('distances'), data.get('geometrie')
+
+    def nombres(liste):
+        return isinstance(liste, list) and len(liste) == n and all(
+            type(x) in (int, float) and math.isfinite(x) and 0 <= x < 1e7 for x in liste)
+    if not nombres(legs) or not nombres(distances) or not isinstance(geometrie, str) or len(geometrie) > 400_000:
+        abort(400, 'Itinéraire invalide.')
+    camion.trajet = json.dumps({'cle': cle, 'legs': [round(x) for x in legs],
+                                'distances': [round(x) for x in distances], 'geometrie': geometrie})
+    return circuit_valide(jour)
+
+
+@app.put('/api/circuit/commandes/<int:commande_id>/fixe')
+def fixer_arret(commande_id):
+    """Un magasin fixé garde sa place quand on recalcule le meilleur ordre."""
+    commande = get_commande(commande_id)
+    commande.fixe = corps().get('fixe') is True
+    return circuit_valide(jour_circuit())
+
+
+@app.put('/api/circuit/reglages')
+def regler_circuit():
+    data = corps()
+    if 'depot' in data:
+        depot = data['depot']
+        if not isinstance(depot, dict):
+            abort(400, 'Données invalides.')
+        lat, lng = lire_position(depot)
+        if lat is None:
+            abort(400, 'Choisissez une adresse dans la liste.')
+        regler('depot', json.dumps({'adresse': lire_note(depot.get('adresse')), 'lat': lat, 'lng': lng}))
+    if 'arret' in data:
+        regler('arret', lire_minutes(data['arret'], "Temps d'arrêt", maxi=240))
+    if 'marge' in data:
+        regler('marge', lire_minutes(data['marge'], 'Marge', maxi=200))
+    return circuit_valide(jour_circuit())
+
+
+@app.put('/api/circuit/magasin')
+def placer_magasin():
+    """Adresse et position d'un magasin, ajouté à la liste s'il n'y est pas encore."""
+    data = corps()
+    nom = lire_texte(data.get('nom'), 'Nom du magasin')
+    magasin = next((m for m in Magasin.query if m.nom.casefold() == nom.casefold()), None)
+    if not magasin:
+        magasin = Magasin(nom=nom, telephone='', note='')
+        db.session.add(magasin)
+    remplir_magasin(magasin, {k: data[k] for k in ('adresse', 'lat', 'lng', 'arret') if k in data})
+    return circuit_valide(jour_circuit())
+
+
+# ----------------------
+# LIVREURS
+# ----------------------
+
+def nouveau_code(valeur):
+    """Le code choisi, ou un code de 6 chiffres. Chaque code doit être unique, et différent du code administrateur."""
+    admin = db.session.get(Reglage, 'code_acces')
+    pris = lambda c: (admin and check_password_hash(admin.valeur, c)) or Livreur.query.filter_by(code=empreinte(c)).first()
+    code = str(valeur or '').strip()
+    if not code:
+        code = f'{secrets.randbelow(10 ** 6):06d}'
+        while pris(code):
+            code = f'{secrets.randbelow(10 ** 6):06d}'
+        return code
+    if not 6 <= len(code) <= 40:
+        abort(400, 'Le code doit contenir au moins 6 caractères.')
+    if pris(code):
+        abort(409, 'Ce code est déjà utilisé. Choisissez-en un autre.')
+    return code
+
+
+def get_livreur(livreur_id):
+    livreur = db.session.get(Livreur, livreur_id)
+    if not livreur:
+        abort(404, "Ce livreur n'existe plus.")
+    return livreur
+
+
+@app.post('/api/livreurs')
+def ajouter_livreur():
+    data = corps()
+    nom = lire_texte(data.get('nom'), 'Nom du livreur', 60)
+    code = nouveau_code(data.get('code'))
+    db.session.add(Livreur(nom=nom, code=empreinte(code)))
+    return circuit_valide(jour_circuit(), code=code)
+
+
+@app.put('/api/livreurs/<int:livreur_id>')
+def modifier_livreur(livreur_id):
+    """Renomme, ou donne un nouveau code : l'ancien ne marche plus et le livreur est déconnecté."""
+    livreur, data, plus = get_livreur(livreur_id), corps(), {}
+    if 'nom' in data:
+        livreur.nom = lire_texte(data['nom'], 'Nom du livreur', 60)
+    if 'code' in data:
+        plus['code'] = nouveau_code(data['code'])
+        livreur.code = empreinte(plus['code'])
+    return circuit_valide(jour_circuit(), **plus)
+
+
+@app.delete('/api/livreurs/<int:livreur_id>')
+def supprimer_livreur(livreur_id):
+    livreur = get_livreur(livreur_id)
+    Camion.query.filter_by(livreur=livreur.id).update({'livreur': 0})
+    db.session.delete(livreur)
+    return circuit_valide(jour_circuit())
+
+
+def livreur_de(camion):
+    return herite(herites(Camion.livreur, camion.date), 'livreur', camion.numero, camion.date) or None
+
+
+@app.get('/api/livreur')
+def tournees_livreur():
+    """Les tournées confiées au livreur connecté, du jour demandé à 6 jours plus tard."""
+    depuis = lire_date(request.args.get('jour'))
+    jusque = (date.fromisoformat(depuis) + timedelta(days=6)).isoformat()
+    reglages, mags, her = reglages_circuit(), lieux(), heritage(jusque)
+    camions = (Camion.query.filter(Camion.date.between(depuis, jusque), Camion.numero != A_REPARTIR)
+               .order_by(Camion.date, Camion.numero))
+    return jsonify(nom=g.livreur.nom, **reglages, tournees=[
+        {**tournee_json(c, c.numero, c.date, mags, reglages, her), 'date': c.date}
+        for c in camions if c.commandes and herite(her['livreurs'], 'livreur', c.numero, c.date) == g.livreur.id])
+
+
+@app.put('/api/livreur/livre/<int:commande_id>')
+def livrer(commande_id):
+    commande = get_commande(commande_id)
+    if commande.camion.numero == A_REPARTIR or livreur_de(commande.camion) != g.livreur.id:
+        abort(403, "Ce magasin n'est plus dans votre tournée.")
+    data = corps()
+    commande.livre_a = lire_appel(data.get('heure')) if data.get('livre') is True else None
+    db.session.commit()
+    return tournees_livreur()
 
 
 # ----------------------

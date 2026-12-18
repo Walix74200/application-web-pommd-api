@@ -182,6 +182,65 @@ label input,label select{margin-top:4px;font-weight:400}
 .historique li{padding:10px 0;border-top:1px solid var(--trait)}
 .historique .ligne{margin-top:4px}
 .article{padding:3px 10px;border-radius:6px;background:var(--fond)}
+/* Circuit : liste à gauche, carte à droite */
+.circuit{display:grid;grid-template-columns:minmax(0,500px) minmax(0,1fr);gap:16px;align-items:start}
+#panneau{min-width:0;display:grid;gap:14px;align-content:start}
+#carte{position:sticky;top:12px;height:calc(100dvh - 24px);min-height:420px;border:1px solid var(--trait);border-radius:12px;z-index:0}
+.choix-camions{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}
+.camion-choix{gap:6px;border-left:10px solid var(--c)}
+.camion-choix small{font-weight:400}
+.tournee-carte{display:grid;gap:4px}
+.tournee-carte p{margin:0}
+.tournee-carte .btn{margin-top:8px}
+.large-btn{width:100%}
+.btn.petit{min-height:44px;padding:4px 12px}
+.arrets{list-style:none;margin:0;padding:0;background:#fff;border:1px solid var(--trait);border-radius:12px}
+.arret{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;padding:10px 12px;border-top:1px solid var(--trait)}
+.arret:first-child{border-top:0}
+.arret .num,.arret-livreur .num{flex:none;display:inline-grid;place-items:center;width:40px;height:40px;border:0;border-radius:50%;color:#fff;font:inherit;font-weight:700;cursor:pointer}
+.arret .corps{flex:1 1 180px;min-width:0;line-height:1.3;overflow-wrap:anywhere}
+.arret small{display:block;color:var(--doux)}
+.arret .heure{color:var(--encre);font-weight:700}
+.arret .gestes{flex-wrap:wrap;justify-content:flex-end}
+.arret.sans{background:#fdeceb}
+.arret.livre{background:var(--vert-clair)}
+.arret.dessus{outline:3px solid var(--vert);outline-offset:-3px}
+.arret.eclaire{background:var(--jaune-clair)}
+.arret[draggable=true]{cursor:grab}
+.reglage{display:grid;gap:10px}
+.reglage h2,.reglage p{margin:0}
+.reglage .champs{margin:0;align-items:end}
+.livreurs{list-style:none;margin:0;padding:0}
+.livreurs li{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--trait)}
+.livreurs li>span:first-child{flex:1 1 180px;min-width:0;overflow-wrap:anywhere}
+.code-montre{padding:12px 14px;border:2px solid var(--vert);border-radius:8px;background:var(--vert-clair);display:grid;gap:8px}
+.code-montre p{margin:0}
+.code{font-size:1.6rem;letter-spacing:.08em;font-variant-numeric:tabular-nums}
+.repere span{display:grid;place-items:center;width:30px;height:30px;border:2px solid #fff;border-radius:50%;color:#fff;font:700 14px/1 system-ui,sans-serif;box-shadow:0 1px 4px #0007}
+.repere.livre span{opacity:.45}
+.repere.depot span{width:34px;height:34px;border-radius:8px;background:var(--encre)}
+dialog{width:min(640px,calc(100vw - 24px));max-height:calc(100dvh - 24px);border:0;border-radius:12px;padding:20px}
+dialog::backdrop{background:#0008}
+#lieu{display:grid;gap:12px}
+#lieu h2{margin:0}
+.resultats{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.resultats .btn{width:100%;justify-content:flex-start;text-align:left;font-weight:400}
+#mini-carte{height:260px;border-radius:8px;border:1px solid var(--trait)}
+#aide-repere{margin:0}
+.fin{justify-content:flex-end}
+/* Page du livreur */
+main.livreur{max-width:760px}
+main.livreur #carte{position:relative;top:0;height:42vh;min-height:280px;margin-bottom:16px}
+main.livreur #panneau{gap:12px}
+.titre-section{margin:10px 0 0}
+.arret-livreur{display:grid;gap:8px}
+.arret-livreur p{margin:0}
+.arret-livreur h3{display:flex;align-items:center;gap:10px;margin:0;font-size:1.2rem;overflow-wrap:anywhere}
+.arret-livreur .tete b{font-size:1.3rem}
+.arret-livreur.prochain{border:3px solid var(--jaune)}
+.arret-livreur.fait{background:var(--vert-clair)}
+.arret-livreur .ligne .btn{flex:1 1 140px}
+@media(max-width:900px){.circuit{grid-template-columns:1fr}.circuit #carte{position:relative;top:0;height:50vh;min-height:300px;order:-1}}
 /* Feuille du camion : visible seulement à l'impression, au format A4 */
 #feuille{display:none}
 @page{size:A4 portrait;margin:0}

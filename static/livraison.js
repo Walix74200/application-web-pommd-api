@@ -149,7 +149,7 @@ const menuCamions = (o, c, date) => `
 function cadre(page, contenu) {
   const reste = donnees.a_repartir.length;
   return `
-    <div class="entete"><h1>Livraisons</h1><a class="btn" href="#/export">Télécharger Excel</a><a class="btn" href="/">Accueil</a></div>
+    <div class="entete"><h1>Livraisons</h1><a class="btn" href="/circuit">Circuit</a><a class="btn" href="#/export">Télécharger Excel</a><a class="btn" href="/">Accueil</a></div>
     <nav class="onglets">${Object.entries(PAGES).map(([p, t]) =>
       `<a href="#/${p}" ${p === page ? 'aria-current="page"' : ''}>${t}${p === 'repartition' && reste ? ` <span class="pastille">${reste}</span>` : ''}</a>`).join('')}</nav>
     ${page === 'magasins' ? '' : choixSemaine(page === 'repartition' || page === 'chargement')}
@@ -235,6 +235,7 @@ function ouvrirMagasin(id) {
         <label>Nom du magasin<input name="nom" maxlength="100" value="${m ? esc(m.nom) : ''}"></label>
         <label>Interlocuteur<input name="interlocuteur" maxlength="100" value="${m ? esc(m.interlocuteur) : ''}" placeholder="Personne à demander"></label>
         <label>Téléphone<input name="telephone" type="tel" maxlength="40" value="${m ? esc(m.telephone) : ''}"></label>
+        <label>Adresse<input name="adresse" maxlength="200" value="${m ? esc(m.adresse || '') : ''}" placeholder="Pour la carte des tournées"></label>
         <label>Note<input name="note" maxlength="200" value="${m ? esc(m.note) : ''}" placeholder="Ex. : à appeler"></label>
         <label>Dernier appel<input name="appel" type="date" max="${aujourdhui()}" value="${m?.dernier_appel?.slice(0, 10) || ''}"></label>
       </div>
@@ -247,14 +248,14 @@ function ouvrirMagasin(id) {
 }
 
 async function enregistrerMagasin(f, suite) {
-  const { nom, interlocuteur, telephone, note, appel } = f.elements, id = saisie.magasin;
+  const { nom, interlocuteur, telephone, adresse, note, appel } = f.elements, id = saisie.magasin;
   if (!nom.value.trim()) { nom.focus(); return dire('Indiquez le nom du magasin.', true); }
   const boutons = f.querySelectorAll('.pied button');
   boutons.forEach(b => { b.disabled = true; });
   try {
     await modifier(`/api/magasins${id ? '/' + id : ''}`, id ? 'PUT' : 'POST',
       {
-        nom: nom.value, interlocuteur: interlocuteur.value, telephone: telephone.value, note: note.value,
+        nom: nom.value, interlocuteur: interlocuteur.value, telephone: telephone.value, adresse: adresse.value, note: note.value,
         ...(appel.value !== appel.defaultValue && { dernier_appel: appel.value }), // sinon on garde l'heure déjà notée
       });
   } catch (e) {

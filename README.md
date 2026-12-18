@@ -13,6 +13,13 @@ Dans ce projet j'ai pour objectif de créer une transition numérique d'une entr
 - **Feuille de tournée** imprimable au format A4 pour chaque camion.
 - **Export Excel** filtrable par période, magasin et variété.
 
+**Circuit** (itinéraires)
+- Adresse de chaque magasin et point de départ des camions, placés sur une carte.
+- Calcul du meilleur ordre de livraison de chaque camion, retour au dépôt compris ; des magasins peuvent être fixés à leur place, et l'ordre reste modifiable à la main.
+- Heure de départ, heures d'arrivée prévues à chaque magasin et heure de retour, avec un temps sur place et une marge réglables.
+- Carte de toutes les tournées du jour.
+- Un code d'accès par livreur : chacun voit seulement sa tournée, ouvre la navigation (Google Maps ou Waze) et marque ses livraisons ; les heures suivantes sont recalculées.
+
 Les modifications sont visibles sur les autres appareils en quelques secondes.
 
 **Vente en magasin** : panier, gestion du stock, historique et statistiques des ventes.
@@ -22,6 +29,7 @@ Les modifications sont visibles sur les autres appareils en quelques secondes.
 - Python, Flask, SQLAlchemy et SQLite
 - JavaScript, HTML et CSS
 - openpyxl pour l'export Excel
+- Leaflet et OpenStreetMap pour les cartes, OSRM pour les trajets, Géoplateforme de l'IGN pour les adresses (services gratuits, sans compte)
 
 ## Installation
 
@@ -33,7 +41,7 @@ python -m venv .venv
 
 Le site est ensuite disponible sur http://localhost:5003. Sous Windows, `lancer.bat` le démarre et ouvre le navigateur.
 
-À la première ouverture, le site demande de choisir un code d'accès, partagé par tous les utilisateurs.
+À la première ouverture, le site demande de choisir le code administrateur. Les codes des livreurs se créent ensuite dans **Circuit** > **Réglages et livreurs**.
 
 ## Mise en ligne sur PythonAnywhere
 

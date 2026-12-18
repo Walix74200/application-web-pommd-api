@@ -10,7 +10,7 @@
 <body>
 <form method="post" class="connexion">
   <h1>{{ "Choisissez un code d'accès" if creation else "Code d'accès" }}</h1>
-  {% if creation %}<p>Ce code protège le site. Toutes les personnes qui l'utilisent saisiront le même, une fois par appareil. 6 caractères minimum.</p>{% endif %}
+  {% if creation %}<p>Ce code administrateur protège le site : il ouvre toutes les pages. Les livreurs auront chacun leur propre code, créé ensuite dans « Circuit ». 6 caractères minimum.</p>{% endif %}
   {% if erreur %}<p class="alerte" role="alert">{{ erreur }}</p>{% endif %}
   <label>Code<input name="code" type="password" required autofocus autocomplete="{{ 'new' if creation else 'current' }}-password"></label>
   {% if creation %}<label>Confirmer le code<input name="code2" type="password" required autocomplete="new-password"></label>{% endif %}
