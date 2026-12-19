@@ -61,7 +61,7 @@ function arret(t, o, h, grand) {
       <p class="doux">${place(o) ? esc(l.adresse || 'Position sur la carte') : '<span class="alerte">Adresse non renseignée : demandez au bureau.</span>'}</p>
       ${l?.interlocuteur ? `<p>Contact : ${esc(l.interlocuteur)}${l.telephone ? ' · ' + esc(l.telephone) : ''}</p>` : ''}
       <p><b>${enCaisses(o.lignes)}</b></p>
-      ${grand ? `<p class="doux">${o.lignes.map(x => `${esc(x.produit)} : ${enCaisses([x])}`).join(' · ')}</p>` : ''}
+      ${grand ? `<p class="doux">${o.lignes.map(x => `${esc(x.produit)}${x.kg_caisse === 14 ? ' (caisses de 14 kg)' : ''} : ${enCaisses([x])}`).join(' · ')}</p>` : ''}
       ${o.note ? `<div class="note">${esc(o.note)}</div>` : ''}
       <div class="ligne">
         ${place(o) && !o.livre_a ? `<a class="btn ${grand ? 'principal' : ''}" href="${lienGps(l)}" target="_blank" rel="noopener">Y aller (Google Maps)</a><a class="btn" href="${lienWaze(l)}" target="_blank" rel="noopener">Waze</a>` : ''}

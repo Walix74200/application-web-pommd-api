@@ -1,9 +1,10 @@
 # Variétés proposées dans les commandes à livrer, avec le poids d'une caisse en kg.
 VARIETES = {
     'Pommes': (5, ['Belchard', 'Elstar', 'Granny', 'Canada', 'Boskoop', 'Gala', 'Golden', 'Goldrush', 'Idared', 'Pinova',
-                   'Braeburn', 'Jonagold', 'Daliclass', 'Tonik', 'Reinette']),
-    'Poires': (3, ['Comice', 'Conférence', 'Crassane', 'Abathe']),
+                   'Braeburn', 'Jonagold', 'Daliclass', 'Tonik', 'Reinette', 'Mélanges', 'Pommes retours']),
+    'Poires': (3, ['Comice', 'Conférence', 'Crassane', 'Abathe', 'Poires retours']),
 }
+GRANDE_CAISSE = 14  # kg ; de temps en temps, des pommes partent en grandes caisses
 
 # Articles de la vente en magasin, insérés uniquement si la base est vide.
 PRODUITS = [

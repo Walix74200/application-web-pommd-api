@@ -16,7 +16,7 @@ from sqlalchemy.schema import CreateColumn
 from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 
-from produits import ANCIENS_NOMS, PRODUITS, VARIETES
+from produits import ANCIENS_NOMS, GRANDE_CAISSE, PRODUITS, VARIETES
 
 CAMIONS_PAR_DEFAUT = 5  # affichés chaque jour ; on peut en ajouter sans limite
 A_REPARTIR = 0  # « camion » n° 0, sans date : toutes les commandes pas encore réparties
@@ -232,10 +232,10 @@ def centraliser_commandes():
 
 def poids_caisse(produit, choisi=None):
     """Le poids d'une caisse. Hors liste, c'est celui choisi à la saisie, sinon on se fie au nom."""
-    for kg, noms in VARIETES.values():
+    for categorie, (kg, noms) in VARIETES.items():
         if produit.casefold() in (n.casefold() for n in noms):
-            return kg
-    if choisi in [kg for kg, _ in VARIETES.values()]:
+            return GRANDE_CAISSE if categorie == 'Pommes' and choisi == GRANDE_CAISSE else kg
+    if choisi in [GRANDE_CAISSE, *(kg for kg, _ in VARIETES.values())]:
         return choisi
     return VARIETES['Poires' if produit.casefold().startswith('poire') else 'Pommes'][0]
 
@@ -493,7 +493,7 @@ def journee(jour):
         'jours': {j: camions_json(j, existants, noms, poids_max) for j, existants in semaine.items()},
         'magasins': [{'id': m.id, 'nom': m.nom, 'interlocuteur': m.interlocuteur, 'telephone': m.telephone,
                       'note': m.note, 'dernier_appel': m.dernier_appel, 'adresse': m.adresse,
-                      'jours_appel': m.jours_appel, 'rappel': m.rappel}
+                      'jours_appel': m.jours_appel, 'rappel': m.rappel, 'lat': m.lat, 'lng': m.lng}
                      for m in sorted(Magasin.query, key=lambda m: m.nom.casefold())],
         'secteurs': (db.session.get(Reglage, 'secteurs') or Reglage(valeur='')).valeur,
     }
@@ -519,7 +519,8 @@ def lire_journee(jour):
 def catalogue():
     magasins = db.session.execute(db.select(Commande.magasin).distinct().order_by(Commande.magasin)).scalars()
     return jsonify(magasins=list(magasins),
-                   produits=[{'nom': nom, 'categorie': categorie, 'kg_caisse': kg}
+                   produits=[{'nom': nom, 'categorie': categorie, 'kg_caisse': kg,
+                              'kg_grande': GRANDE_CAISSE if categorie == 'Pommes' else None}
                              for categorie, (kg, noms) in VARIETES.items() for nom in noms])
 
 
@@ -543,11 +544,13 @@ def enregistrer_commande(commande, data):
             abort(400, 'Données invalides.')
         produit = lire_texte(b.get('produit'), 'Nom du produit')
         produit = ANCIENS_NOMS.get(produit.casefold(), produit)
-        if produit.casefold() in vus:
-            abort(400, f'{produit} est présent deux fois.')
-        vus.add(produit.casefold())
         unite = 'pièces' if b.get('unite') == 'pièces' else 'kg'
         caisse = poids_caisse(produit, b.get('kg_caisse')) if unite == 'kg' else None
+        # La même variété peut être commandée à la fois en caisses normales et en grandes caisses.
+        cle = produit.casefold(), caisse == GRANDE_CAISSE
+        if cle in vus:
+            abort(400, f'{produit} est présent deux fois.')
+        vus.add(cle)
         lignes.append((produit, lire_nombre(b.get('quantite'), produit), unite, caisse))
 
     position = data.get('position')
@@ -570,13 +573,13 @@ def enregistrer_commande(commande, data):
     if commande is None:
         commande = Commande()
     deja = {} if ancien is not camion else {
-        (l.produit, l.quantite, l.unite): l.charge for l in commande.lignes}
+        (l.produit, l.quantite, l.unite, l.kg_caisse): l.charge for l in commande.lignes}
 
     commande.magasin, commande.jour = magasin, jour
     if 'note' in data:
         commande.note = lire_note(data['note'])
     # Une ligne dont la quantité change doit être recontrôlée : elle redevient « à charger ».
-    commande.lignes = [Ligne(produit=p, quantite=q, unite=u, kg_caisse=k, charge=deja.get((p, q, u), False))
+    commande.lignes = [Ligne(produit=p, quantite=q, unite=u, kg_caisse=k, charge=deja.get((p, q, u, k), False))
                        for p, q, u, k in lignes]
     verifier_termine(commande)
 
@@ -1392,8 +1395,8 @@ def exporter():
     toutes = {
         'varietes': lambda: (
             'Total par variété', ['Variété', 'Catégorie', 'Commandes', 'Caisses', 'Kg', 'Pièces'],
-            sorted(([variete[k], categorie(variete[k]), nb(g), *mesures(ls(g))]
-                    for k, g in grouper(lambda o, l: l.produit.casefold())), key=lambda x: (-x[4], x[0])),
+            sorted(([variete[k] + (f' (caisses de {GRANDE_CAISSE} kg)' if grande else ''), categorie(variete[k]), nb(g), *mesures(ls(g))]
+                    for (k, grande), g in grouper(lambda o, l: (l.produit.casefold(), l.kg_caisse == GRANDE_CAISSE))), key=lambda x: (-x[4], x[0])),
             ['Total', '', nb(lignes), *total]),
         'magasins': lambda: (
             'Total par magasin', ['Magasin', 'Commandes', 'Caisses', 'Kg', 'Pièces', 'Dernière commande'],

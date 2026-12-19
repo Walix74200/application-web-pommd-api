@@ -107,6 +107,10 @@ function enCaisses(lignes) {
   return [caisses && pluriel(caisses, 'caisse'), reste && kg(reste / 1000) + ' kg', pieces && kg(pieces) + ' pièces'].filter(Boolean).join(' + ');
 }
 
+// Les pommes partent parfois en grandes caisses : on le signale partout où la variété est écrite.
+const GRANDE = 14;
+const nomLigne = l => esc(l.produit) + (l.kg_caisse === GRANDE ? ` <span class="grande">caisses de ${GRANDE} kg</span>` : '');
+
 // Hauteur des piles pour répartir le poids sur tout le camion : poids ÷ 5 kg ÷ 46 piles, arrondi au-dessus.
 const hauteur = c => Math.ceil(Math.round(poids(toutes(c)) * 100) / 100 / 5 / 46);
 
@@ -152,11 +156,11 @@ function cadre(page, contenu) {
     <div class="entete"><h1>Livraisons</h1><a class="btn" href="/circuit">Circuit</a><a class="btn" href="#/export">Télécharger Excel</a><a class="btn" href="/">Accueil</a><a class="btn" href="/deconnexion">Déconnexion</a></div>
     <nav class="onglets">${Object.entries(PAGES).map(([p, t]) =>
       `<a href="#/${p}" ${p === page ? 'aria-current="page"' : ''}>${t}${p === 'repartition' && reste ? ` <span class="pastille">${reste}</span>` : ''}</a>`).join('')}</nav>
-    ${page === 'magasins' ? '' : choixSemaine(page === 'repartition' || page === 'chargement')}
+    ${page === 'magasins' ? '' : choixSemaine(page === 'repartition' || page === 'chargement', page === 'repartition')}
     ${contenu}`;
 }
 
-function choixSemaine(avecJours) {
+function choixSemaine(avecJours, avecCarte) {
   const j = Object.keys(donnees.jours), actuel = ouvre(aujourdhui()), recul = Math.max(0, rang(jour) - 4);
   const retour = avecJours ? jour !== actuel : !donnees.jours[actuel];
   return `
@@ -164,7 +168,8 @@ function choixSemaine(avecJours) {
       <div class="ligne"><button class="btn carre" data-jour="${decaler(jour, -7 - recul)}" aria-label="Semaine précédente">‹</button>
         <strong>Semaine du ${enDate(j[0], j[0].slice(0, 7) === j[4].slice(0, 7) ? { day: 'numeric' } : { day: 'numeric', month: 'long' })} au ${enDate(j[4], { day: 'numeric', month: 'long' })}</strong>
         <button class="btn carre" data-jour="${decaler(jour, 7 - recul)}" aria-label="Semaine suivante">›</button>
-        ${retour ? `<button class="btn" data-jour="${actuel}">${avecJours ? 'Aujourd’hui' : 'Cette semaine'}</button>` : ''}</div>
+        ${retour ? `<button class="btn" data-jour="${actuel}">${avecJours ? 'Aujourd’hui' : 'Cette semaine'}</button>` : ''}
+        ${avecCarte ? `<button class="btn vue-carte" id="vue-carte" aria-expanded="${carteOuverte}">${carteOuverte ? 'Masquer la carte' : 'Vue carte'}</button>` : ''}</div>
       ${avecJours ? `<div class="jours">${joursAffiches().map(x => `
         <button class="btn" data-jour="${x}" aria-pressed="${x === jour}"><b>${JOURS[rang(x)]}</b><small>${enDate(x, { day: 'numeric', month: 'short' })}</small></button>`).join('')}</div>` : ''}
     </div>`;
@@ -172,7 +177,7 @@ function choixSemaine(avecJours) {
 
 const detailles = new Set(); // commandes dont le détail est ouvert
 const detail = o => `<div class="detail"><div class="doux">Commande du ${courte(o.jour)}</div>
-  <div class="ligne">${o.lignes.map(l => `<span class="article">${esc(l.produit)} <b class="nb">${kg(l.quantite)} ${l.unite}</b></span>`).join('')}</div></div>`;
+  <div class="ligne">${o.lignes.map(l => `<span class="article">${nomLigne(l)} <b class="nb">${kg(l.quantite)} ${l.unite}</b></span>`).join('')}</div></div>`;
 const aucune = '<div class="carte vide"><p>Aucune commande à répartir ni à livrer cette semaine.</p><a class="btn principal" href="#/saisie">Nouvelle commande</a></div>';
 const note = t => t ? `<div class="note">${esc(t)}</div>` : '';
 
@@ -462,8 +467,12 @@ let chercheAttente = ''; // recherche dans « À répartir »
 // « 1 GAMM VERT … » est dans le secteur 1. Un nombre seul cherche le secteur ; sinon on cherche dans le nom.
 const secteur = nom => (nom.match(/^(\d+)\s/) || [])[1];
 const trouve = (nom, q) => !q || (/^\d+$/.test(q) ? secteur(nom) !== undefined && +secteur(nom) === +q : nom.toLowerCase().includes(q.toLowerCase()));
+// Le poids affiché en haut de la liste est celui des magasins trouvés, ou de tous sans recherche.
+const poidsAttente = () => total(donnees.a_repartir.filter(o => !listeOuverte || trouve(o.magasin, chercheAttente)).flatMap(o => o.lignes));
 function filtrerAttente() {
   let vus = 0, tous = 0;
+  const poidsVus = document.getElementById('poids-attente');
+  if (poidsVus) poidsVus.textContent = poidsAttente();
   vue.querySelectorAll('.attente-liste [data-glisser]').forEach(l => {
     l.hidden = !trouve(l.dataset.nom, chercheAttente);
     tous++; vus += !l.hidden;
@@ -471,6 +480,68 @@ function filtrerAttente() {
   const info = document.getElementById('info-cherche');
   if (info) info.textContent = infoCherche(vus, tous);
 }
+// Vue carte : les magasins cochés dans « À répartir ». Rien n'est téléchargé tant qu'on n'a pas touché le bouton.
+let carteOuverte = false, carteChoix = null, calqueChoix = null, cadreChoix = '', chargementCarte = null;
+const zoneCarte = document.createElement('section'); // gardée d'un affichage à l'autre, pour ne pas perdre le zoom
+zoneCarte.className = 'carte-choix';
+zoneCarte.innerHTML = '<div class="plan-choix"></div><div class="info-carte" aria-live="polite"></div>';
+
+function chargerLeaflet() {
+  const ajouter = (balise, attributs) => new Promise((ok, non) => {
+    const x = Object.assign(document.createElement(balise), attributs, { crossOrigin: '', onload: ok });
+    x.onerror = () => { x.remove(); non(); };
+    document.head.append(x);
+  });
+  return Promise.all([
+    ajouter('link', { rel: 'stylesheet', integrity: 'sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=', href: 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css' }),
+    ajouter('script', { integrity: 'sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=', src: 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js' }),
+  ]);
+}
+
+// La fiche d'un magasin. Si le nom exact n'existe pas, on compare sans le numéro de secteur, à condition qu'une seule fiche corresponde.
+function ficheDe(nom) {
+  const exacte = donnees.magasins.find(m => memeNom(m.nom, nom));
+  if (exacte) return exacte;
+  const court = n => n.trim().replace(/^\d+\s+/, '');
+  const proches = donnees.magasins.filter(m => memeNom(court(m.nom), court(nom)));
+  return proches.length === 1 ? proches[0] : undefined;
+}
+
+async function montrerCarte() {
+  document.getElementById('place-carte').append(zoneCarte);
+  const info = zoneCarte.querySelector('.info-carte');
+  if (!window.L) {
+    info.textContent = 'Chargement de la carte…';
+    try { await (chargementCarte ||= chargerLeaflet()); } catch {
+      chargementCarte = null;
+      info.textContent = 'La carte ne se charge pas. Vérifiez la connexion, puis touchez « Masquer la carte » et « Vue carte » pour réessayer.';
+      return;
+    }
+  }
+  if (!zoneCarte.isConnected) return; // carte refermée ou page quittée pendant le chargement
+  if (!carteChoix) {
+    carteChoix = L.map(zoneCarte.querySelector('.plan-choix'), { zoomSnap: 0.5 }).setView([48, -0.5], 7);
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; contributeurs OpenStreetMap' }).addTo(carteChoix);
+    calqueChoix = L.featureGroup().addTo(carteChoix);
+  }
+  const cochees = donnees.a_repartir.filter(o => choisies.has(o.id)).sort((a, b) => a.magasin.localeCompare(b.magasin, 'fr'));
+  const avecLieu = cochees.map(o => ({ o, m: ficheDe(o.magasin) }));
+  const places = avecLieu.filter(x => x.m && x.m.lat !== null), sans = avecLieu.filter(x => !places.includes(x));
+  info.innerHTML = !cochees.length ? 'Cochez des magasins dans « À répartir » : ils apparaîtront ici.'
+    : `<b>${pluriel(places.length, 'magasin')} sur la carte</b>${places.length ? ' · touchez un repère pour voir son nom' : ''}${sans.length ? `
+      <p class="sans-lieu"><b>Sans position connue :</b> ${sans.map(x => esc(x.o.magasin)).join(', ')}. Leur adresse se place dans Circuit, une fois le magasin dans un camion.</p>` : ''}`;
+  const cle = places.map(({ o, m }) => [o.id, m.lat, m.lng, total(o.lignes)].join()).join('|');
+  carteChoix.invalidateSize();
+  if (cle === cadreChoix) return;
+  cadreChoix = cle;
+  calqueChoix.clearLayers();
+  for (const { o, m } of places) {
+    L.marker([m.lat, m.lng], { title: o.magasin, alt: o.magasin, icon: L.divIcon({ className: 'repere', iconSize: [30, 30], iconAnchor: [15, 15], html: `<span class="point-choix">${esc(secteur(o.magasin) || '●')}</span>` }) })
+      .bindPopup(`<b>${esc(o.magasin)}</b><br>${total(o.lignes)}${m.adresse ? `<br>${esc(m.adresse)}` : ''}`).addTo(calqueChoix);
+  }
+  if (places.length) carteChoix.fitBounds(calqueChoix.getBounds(), { paddingTopLeft: [60, 30], paddingBottomRight: [30, 35], maxZoom: 13, animate: false }); // sans animation : en cochant vite, le cadrage serait ignoré
+}
+
 const infoCherche = (vus, tous) => chercheAttente ? (vus ? `${vus} sur ${tous}` : 'Aucun magasin') : '';
 
 function vueRepartition() {
@@ -479,10 +550,11 @@ function vueRepartition() {
   const lignes = attente.filter(o => choisies.has(o.id)).flatMap(o => o.lignes), n = choisies.size;
   const titre = enDate(jour, { weekday: 'long', day: 'numeric', month: 'long' });
   return `
+    ${carteOuverte ? '<div id="place-carte"></div>' : ''}
     <div class="atelier">
       <section class="attente-liste">
         <button class="volet" id="volet" aria-expanded="${listeOuverte}"><span>${listeOuverte ? '▾' : '▸'} À répartir <span class="pastille">${attente.length}</span></span>
-          <small class="nb">${total(attente.flatMap(o => o.lignes))}</small></button>
+          <small class="nb" id="poids-attente" aria-live="polite">${poidsAttente()}</small></button>
         ${listeOuverte && attente.length ? `<div class="cherche-attente"><input id="cherche-attente" type="search" value="${esc(chercheAttente)}" placeholder="Secteur ou nom" aria-label="Chercher dans À répartir : numéro de secteur ou nom" autocomplete="off"><small id="info-cherche" class="doux" aria-live="polite">${infoCherche(attente.filter(o => trouve(o.magasin, chercheAttente)).length, attente.length)}</small></div>` : ''}
         ${listeOuverte ? `<div class="defile" data-defile="attente">${attente.map(o => `
           <label class="choisir" draggable="true" data-glisser="${o.id}" data-nom="${esc(o.magasin)}" ${trouve(o.magasin, chercheAttente) ? '' : 'hidden'}><input type="checkbox" data-choisir="${o.id}" ${choisies.has(o.id) ? 'checked' : ''}>
@@ -544,8 +616,8 @@ function vueTotaux() {
   const categorie = new Map(catalogue.produits.map(p => [p.nom.toLowerCase(), p.categorie]));
   const groupes = new Map([...new Set(catalogue.produits.map(p => p.categorie)), 'Hors liste'].map(c => [c, new Map()]));
   for (const { o } of liste) for (const l of o.lignes) {
-    const g = groupes.get(categorie.get(l.produit.toLowerCase()) || 'Hors liste'), cle = l.produit.toLowerCase();
-    if (!g.has(cle)) g.set(cle, { nom: l.produit, lignes: [], magasins: [] });
+    const g = groupes.get(categorie.get(l.produit.toLowerCase()) || 'Hors liste'), cle = l.produit.toLowerCase() + (l.kg_caisse === GRANDE ? '|grande' : '');
+    if (!g.has(cle)) g.set(cle, { nom: l.produit, titre: nomLigne(l), lignes: [], magasins: [] });
     const v = g.get(cle);
     v.lignes.push(l);
     v.magasins.push([o.magasin, l]);
@@ -563,7 +635,7 @@ function vueTotaux() {
     ${[...groupes].filter(([, g]) => g.size).map(([cat, g]) => `
       <section class="groupe"><div class="tete" style="margin-bottom:8px"><h2>${esc(cat)}</h2><b class="nb">${vide(enCaisses([...g.values()].flatMap(v => v.lignes)))}</b></div>
         ${[...g.values()].sort((a, b) => a.nom.localeCompare(b.nom, 'fr')).map(v => `
-          <details class="variete"><summary><span>${esc(v.nom)}</span><small class="doux">${pluriel(v.magasins.length, 'commande')}</small><b class="nb">${vide(enCaisses(v.lignes))}</b></summary>
+          <details class="variete"><summary><span>${v.titre}</span><small class="doux">${pluriel(v.magasins.length, 'commande')}</small><b class="nb">${vide(enCaisses(v.lignes))}</b></summary>
             <ul>${v.magasins.sort((a, b) => b[1].quantite - a[1].quantite).map(([m, l]) => `<li><span>${esc(m)}</span><span class="nb">${vide(enCaisses([l]))}</span></li>`).join('')}</ul></details>`).join('')}
       </section>`).join('')}`;
 }
@@ -690,7 +762,7 @@ function chargement(c) {
         </div>
         <div class="coches">${o.lignes.map(l => `
           <label class="coche ${l.charge ? 'ok' : ''}"><input type="checkbox" data-ligne="${l.id}" ${l.charge ? 'checked' : ''}>
-            <span>${esc(l.produit)}</span><b class="nb">${enCaisses([l])}</b></label>`).join('')}</div>
+            <span>${nomLigne(l)}</span><b class="nb">${enCaisses([l])}</b></label>`).join('')}</div>
       </li>`).join('')}</ol>`;
 }
 
@@ -705,15 +777,19 @@ function ouvrirSaisie(id, client) {
   if (id && !o) { location.hash = '#/'; return; }
   const retour = client ? '#/magasins' : '#/';
   saisie = { id: o ? id : null, retour, client };
-  const reste = new Map(o ? o.lignes.map(l => [l.produit, l]) : []);
+  const reste = o ? [...o.lignes] : [];
+  const prendre = (p, grande) => {
+    const i = reste.findIndex(l => l.produit === p.nom && (l.kg_caisse === GRANDE) === grande), [l] = i < 0 ? [] : reste.splice(i, 1);
+    return { nom: p.nom, kg_caisse: l ? l.kg_caisse : grande ? p.kg_grande : p.kg_caisse, quantite: l ? l.quantite : '' };
+  };
   const groupes = new Map();
   for (const p of catalogue.produits) {
-    const l = reste.get(p.nom);
-    reste.delete(p.nom);
-    if (!groupes.has(p.categorie)) groupes.set(p.categorie, []);
-    groupes.get(p.categorie).push({ nom: p.nom, kg_caisse: l ? l.kg_caisse : p.kg_caisse, quantite: l ? l.quantite : '' });
+    if (!groupes.has(p.categorie)) groupes.set(p.categorie, { kg: p.kg_caisse, produits: [], grandes: [] });
+    const g = groupes.get(p.categorie);
+    g.produits.push(prendre(p, false));
+    if (p.kg_grande) g.grandes.push(prendre(p, true));
   }
-  const libres = [...reste.values()].map(l => ({ nom: l.produit, kg_caisse: l.kg_caisse, quantite: l.quantite }));
+  const libres = reste.map(l => ({ nom: l.produit, kg_caisse: l.kg_caisse, quantite: l.quantite }));
 
   vue.innerHTML = `
     <form id="commande" novalidate autocomplete="off">
@@ -727,20 +803,39 @@ function ouvrirSaisie(id, client) {
       </div>
       <div id="contact"></div>
       <div id="historique"></div>
-      ${[...groupes].map(([cat, ps]) => `<section class="groupe"><h2>${esc(cat)} <small class="doux">caisse de ${catalogue.produits.find(p => p.categorie === cat).kg_caisse} kg</small></h2><div class="produits">${ps.map(champProduit).join('')}</div></section>`).join('')}
+      ${[...groupes].map(([cat, g]) => `<section class="groupe"><h2>${esc(cat)} ${g.grandes.length ? '' : `<small class="doux">caisse de ${g.kg} kg</small>`}</h2>
+        ${g.grandes.length ? `<div class="ligne tailles" role="group" aria-label="Taille des caisses de ${esc(cat.toLowerCase())}">
+          <button type="button" class="btn" data-taille="normale">Caisses de ${g.kg} kg <small></small></button>
+          <button type="button" class="btn" data-taille="grande">Caisses de ${GRANDE} kg <small></small></button></div>` : ''}
+        <div class="produits" ${g.grandes.length ? 'data-caisses="normale"' : ''}>${g.produits.map(champProduit).join('')}</div>
+        ${g.grandes.length ? `<div class="produits" data-caisses="grande">${g.grandes.map(champProduit).join('')}</div>` : ''}</section>`).join('')}
       <section class="groupe"><h2>Hors liste</h2>
         <div class="produits" id="autres">${libres.map(champProduit).join('')}</div>
         <div class="ligne autre"><input id="autre-nom" maxlength="100" placeholder="Nom du produit" aria-label="Produit hors liste">
-          <select id="autre-caisse" aria-label="Type de caisse"><option value="5">Caisse de 5 kg (pommes)</option><option value="3">Caisse de 3 kg (poires)</option><option value="">À la pièce</option></select><button type="button" class="btn" id="autre-ajout">Ajouter ce produit</button></div>
+          <select id="autre-caisse" aria-label="Type de caisse"><option value="5">Caisse de 5 kg (pommes)</option><option value="14">Caisse de 14 kg (pommes)</option><option value="3">Caisse de 3 kg (poires)</option><option value="">À la pièce</option></select><button type="button" class="btn" id="autre-ajout">Ajouter ce produit</button></div>
       </section>
       <div class="pied"><div class="total" id="total"></div>
         ${o || client ? '' : '<button class="btn" name="suite" value="1">Enregistrer et saisir la suivante</button>'}
         <button class="btn principal">Enregistrer</button></div>
     </form>`;
+  // Une commande uniquement en grandes caisses s'ouvre directement sur elles.
+  const remplis = t => [...vue.querySelectorAll(`[data-caisses=${t}] input`)].some(i => i.value);
+  choisirTaille(remplis('grande') && !remplis('normale') ? 'grande' : 'normale');
   totalSaisie();
   contact();
   if (!o) vue.querySelector(client ? '[data-produit]' : '[name=magasin]').focus();
   scrollTo(0, 0);
+}
+
+// Pommes : on passe d'une taille de caisse à l'autre, et ce qui est saisi de chaque côté est gardé.
+function choisirTaille(taille) {
+  vue.querySelectorAll('[data-caisses]').forEach(x => { x.hidden = x.dataset.caisses !== taille; });
+  vue.querySelectorAll('[data-taille]').forEach(x => x.setAttribute('aria-pressed', x.dataset.taille === taille));
+}
+function allerAu(champ) {
+  const groupe = champ.closest('[data-caisses]');
+  if (groupe) choisirTaille(groupe.dataset.caisses);
+  champ.focus();
 }
 
 // Rappelle le numéro et la note du magasin pendant l'appel.
@@ -768,7 +863,7 @@ async function basculerHistorique(b) {
   liste = liste.filter(o => o.id !== saisie.id);
   zone.innerHTML = `<section class="carte historique"><h2>Commandes précédentes</h2>${liste.length ? `<ul>${liste.map(o => `
     <li><div class="tete"><b>${enDate(o.jour, { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</b><span class="nb">${total(o.lignes)}</span></div>
-      <div class="ligne">${o.lignes.map(l => `<span class="article">${esc(l.produit)} <b>${enCaisses([l])}</b></span>`).join('')}</div>${note(o.note)}</li>`).join('')}</ul>`
+      <div class="ligne">${o.lignes.map(l => `<span class="article">${nomLigne(l)} <b>${enCaisses([l])}</b></span>`).join('')}</div>${note(o.note)}</li>`).join('')}</ul>`
     : '<p style="margin:0">Aucune commande précédente.</p>'}</section>`;
 }
 
@@ -794,6 +889,10 @@ function totalSaisie() {
     i.parentElement.classList.toggle('rempli', !!l);
     i.parentElement.querySelector('small b').textContent = l?.kg_caisse ? kg(l.quantite) + ' kg' : '';
   });
+  vue.querySelectorAll('[data-taille]').forEach(b => {
+    const n = enCaisses(valides.filter(l => l.champ.closest('[data-caisses]')?.dataset.caisses === b.dataset.taille));
+    b.querySelector('small').textContent = n && '· ' + n;
+  });
   document.getElementById('total').innerHTML = `<b>${enCaisses(valides) || '0 caisse'}</b> · <span class="nb">${kg(poids(valides))} kg</span>`;
 }
 
@@ -803,7 +902,7 @@ async function enregistrer(f, suite) {
   const lignes = lignesSaisies(), champ = f.elements.magasin, nom = champ.value.trim().replace(/\s+/g, ' ');
   const fausse = lignes.find(l => !(l.quantite > 0));
   if (!nom) { champ.focus(); return dire('Indiquez le nom du magasin.', true); }
-  if (fausse) { fausse.champ.focus(); return dire(`Quantité incorrecte pour ${fausse.produit}.`, true); }
+  if (fausse) { allerAu(fausse.champ); return dire(`Quantité incorrecte pour ${fausse.produit}.`, true); }
   if (!lignes.length) return dire('Saisissez au moins une quantité.', true);
   const date = f.elements.date.value, { id, retour, client } = saisie;
   if (!date) { f.elements.date.focus(); return dire('Indiquez la date de la commande.', true); }
@@ -939,6 +1038,7 @@ function afficher() {
   if (page === 'camion' && camion(+n)) { vue.innerHTML = vueCamion(+n); return; }
   const vues = { magasins: vueMagasins, repartition: vueRepartition, totaux: vueTotaux, chargement: vueChargement };
   vue.innerHTML = cadre(vues[page] ? page : '', (vues[page] || vueCommandes)());
+  if (page === 'repartition' && carteOuverte) montrerCarte();
   // Redessiner ne doit pas faire remonter les listes.
   for (const [nom, haut] of defile) { const x = vue.querySelector(`[data-defile=${nom}]`); if (x) x.scrollTop = haut; }
 }
@@ -1006,6 +1106,9 @@ vue.addEventListener('click', e => {
     else dire(donnees.a_repartir.length ? 'Cochez d’abord une ou plusieurs commandes à gauche.' : 'Il n’y a plus de commande à répartir.');
   } else if (b.id === 'volet') {
     listeOuverte = !listeOuverte;
+    afficher();
+  } else if (b.id === 'vue-carte') {
+    carteOuverte = !carteOuverte;
     afficher();
   } else if (b.id === 'annuler-choix') {
     choisies.clear();
@@ -1090,6 +1193,7 @@ vue.addEventListener('click', e => {
     document.getElementById('feuille').innerHTML = feuille(camion(+d.imprimer));
     print();
   } else if (d.extra) reglerExtra(+d.camion, d.extra, d.produitExtra, +d.caisses);
+  else if (d.taille) choisirTaille(d.taille);
   else if (b.id === 'voir-historique') basculerHistorique(b);
   else if (d.compter) {
     const { o } = trouver(+d.compter);
@@ -1117,14 +1221,17 @@ vue.addEventListener('click', e => {
   } else if (b.id === 'autre-ajout') {
     const i = document.getElementById('autre-nom'), nom = i.value.trim().replace(/\s+/g, ' ');
     if (!nom) return i.focus();
-    let champ = [...vue.querySelectorAll('[data-produit]')].find(x => x.dataset.produit.toLowerCase() === nom.toLowerCase());
+    const caisse = document.getElementById('autre-caisse').value, grande = +caisse === GRANDE;
+    const pareils = [...vue.querySelectorAll('[data-produit]')].filter(x => x.dataset.produit.toLowerCase() === nom.toLowerCase());
+    // Déjà dans la page avec cette taille de caisse, ou variété de la liste : on y va au lieu de l'ajouter deux fois.
+    let champ = pareils.find(x => (+x.dataset.caisse === GRANDE) === grande) || pareils.find(x => !x.closest('#autres'));
     if (!champ) {
       const autres = document.getElementById('autres');
-      autres.insertAdjacentHTML('beforeend', champProduit({ nom, kg_caisse: +document.getElementById('autre-caisse').value || null, quantite: '' }));
+      autres.insertAdjacentHTML('beforeend', champProduit({ nom, kg_caisse: +caisse || null, quantite: '' }));
       champ = autres.lastElementChild.querySelector('input');
     }
     i.value = '';
-    champ.focus();
+    allerAu(champ);
   }
 });
 
@@ -1198,7 +1305,7 @@ vue.addEventListener('keydown', e => {
   if (e.key !== 'Enter' || e.target.tagName !== 'INPUT' || !e.target.closest('#commande')) return;
   e.preventDefault();
   if (e.target.id === 'autre-nom') return document.getElementById('autre-ajout').click();
-  const champs = [...vue.querySelectorAll('[name=magasin],[data-produit]')];
+  const champs = [...vue.querySelectorAll('[name=magasin],[data-produit]')].filter(x => !x.closest('[hidden]'));
   champs[champs.indexOf(e.target) + 1]?.focus();
 });
 
