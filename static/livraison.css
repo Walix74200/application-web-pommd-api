@@ -83,6 +83,30 @@ main.large{max-width:1600px}
 .num-secteur{flex:none;min-width:30px;padding:1px 8px;border-radius:6px;background:var(--vert);color:#fff;text-align:center}
 .legende-secteurs textarea{display:block;width:100%;margin-top:4px;font:inherit;font-weight:400;padding:8px}
 .legende-secteurs form .ligne{gap:8px}
+/* Magasins à rappeler, le plus urgent en haut */
+.rappels summary{flex-wrap:wrap}
+.rappels summary .suite{font-weight:400;overflow-wrap:anywhere}
+.rappels summary .suite.retard{font-weight:700}
+.rappels.urgent{border-color:var(--rouge)}
+.retard{color:var(--rouge)}
+.rappels ol{list-style:none;padding:0}
+.rappels li{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;padding:10px 0;border-top:1px solid var(--trait);color:var(--encre)}
+.rappels .heure{flex:none;width:130px;line-height:1.2}
+.rappels .heure b{display:block;font-size:1.25rem}
+.rappels li.retard .heure{color:var(--rouge);font-weight:600}
+.rappels .qui{flex:1 1 240px;min-width:0;display:grid;gap:2px;justify-items:start;overflow-wrap:anywhere}
+.rappels .qui a{color:inherit}
+.rappels li .ligne{gap:6px}
+.rappels li .btn{min-height:44px;padding:4px 12px}
+.carnet tbody th small.a-rappeler{display:block;padding:0 12px 6px;font-size:.9rem;font-weight:600}
+.choix-rappel{width:min(460px,calc(100vw - 24px));padding:20px;border:0;border-radius:12px;color:inherit}
+.choix-rappel::backdrop{background:rgba(23,37,28,.5)}
+.choix-rappel .rapides,.choix-rappel .precis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:14px 0}
+.choix-rappel .rapides .btn{flex-direction:column;line-height:1.25;min-height:60px}
+.choix-rappel .rapides small{font-weight:400}
+.choix-rappel .doux{margin:0}
+.choix-rappel label{font-weight:600}
+.choix-rappel form>.ligne{justify-content:flex-end}
 /* Jours d'appel : lundi bleu, mardi vert, mercredi jaune, jeudi orange, vendredi rouge */
 .j0{--jour:#c9d1c9;--jour-clair:#fff;--sur-jour:var(--encre)}
 .j1{--jour:#1f63c6;--jour-clair:#dce8fa;--sur-jour:#fff}

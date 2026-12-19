@@ -5,7 +5,7 @@ Dans ce projet j'ai pour objectif de créer une transition numérique d'une entr
 ## Fonctionnalités
 
 **Livraisons**
-- **Magasins** : liste des clients avec interlocuteur, téléphone, note, date du dernier appel et jours où les appeler (lundi bleu, mardi vert, mercredi jaune, jeudi orange, vendredi rouge). Les magasins à appeler aujourd’hui sont en haut de la liste, avec une légende modifiable des secteurs de livraison.
+- **Magasins** : liste des clients avec interlocuteur, téléphone, note, date du dernier appel et jours où les appeler (lundi bleu, mardi vert, mercredi jaune, jeudi orange, vendredi rouge). Les magasins à appeler aujourd’hui sont en haut de la liste, avec une légende modifiable des secteurs de livraison. Un magasin qui n’a pas répondu passe dans la liste repliable « À rappeler », triée par heure de rappel ; il en sort dès qu’il a répondu ou commandé.
 - **Commandes** : saisie en caisses avec conversion en kilos, et historique des commandes de chaque magasin.
 - **Répartition** : commandes à placer dans les camions, jour par jour, avec une recherche par numéro de secteur, le poids total de chaque camion et sa limite de poids (fixée une fois pour toutes).
 - **À préparer** : nombre de caisses par variété pour les magasins ou les jours choisis.

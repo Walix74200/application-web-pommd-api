@@ -22,7 +22,7 @@ let version = 0;               // change à chaque modification : ignore les lec
 let enCours = 0;
 let file = Promise.resolve();  // les envois partent dans l'ordre des gestes
 let saisie = null;             // formulaire ouvert
-let rendu = '';                // date du dernier affichage : l'ordre des magasins change avec le jour
+let rendu = '';                // moment() du dernier affichage : la liste change avec le jour et l'heure des rappels
 let glisse = false;            // une commande est en train d'être glissée vers un camion
 
 // ---------- Échanges avec le serveur ----------
@@ -69,7 +69,7 @@ async function actualiser() {
   if (v !== version || enCours || j !== jour) return;
   const change = JSON.stringify(d) !== confirmees;
   recevoir(d);
-  if ((change || rendu !== aujourdhui()) && !saisie && !glisse) afficher();
+  if ((change || rendu !== moment()) && !saisie && !glisse) afficher();
 }
 
 let minuterie;
@@ -223,14 +223,14 @@ function vueMagasins() {
     const lignes = prises.get(m.nom.toLowerCase()), j = prochainJour(m), fait = semaine && m.jours_appel.includes(aujourd) && appeleAujourdhui(m);
     return `
         <tr data-id="${m.id}" class="${j ? 'j' + j : 'j0'}${fait ? ' appele' : ''}" ${visible(m) ? '' : 'hidden'}>
-          <th scope="row"><a href="#/appel/${m.id}">${esc(m.nom)}</a>${fait ? '<small class="ok">✓ appelé aujourd’hui</small>' : ''}</th>
+          <th scope="row"><a href="#/appel/${m.id}">${esc(m.nom)}</a>${fait ? '<small class="ok">✓ appelé aujourd’hui</small>' : ''}${m.rappel ? `<small class="a-rappeler ${enRetard(m) ? 'retard' : ''}">À rappeler ${quandRappel(m)}</small>` : ''}</th>
           <td>${pastillesJours(m)}</td>
           <td>${esc(m.interlocuteur)}</td>
           <td>${tel(m)}</td>
           <td class="quand">${dateAppel(m)}</td>
           <td class="nb">${lignes ? enCaisses(lignes) || '0 caisse' : '<span class="doux">–</span>'}</td>
           <td class="texte">${esc(m.note)}</td>
-          <td class="actions"><button class="btn" data-appele="${m.id}" aria-label="${esc(m.nom)} appelé maintenant">Appelé</button><a class="btn" href="#/magasin/${m.id}">Modifier</a></td>
+          <td class="actions"><button class="btn" data-appele="${m.id}" aria-label="${esc(m.nom)} appelé maintenant">Appelé</button><button class="btn" data-rappeler="${m.id}" aria-label="${esc(m.nom)} n’a pas répondu, à rappeler">Pas répondu</button><a class="btn" href="#/magasin/${m.id}">Modifier</a></td>
         </tr>`;
   };
   return `
@@ -241,6 +241,7 @@ function vueMagasins() {
     ${semaine ? `<p class="bilan-appels j${aujourd}"><b>${JOURS[aujourd - 1]} :</b> ${aAppeler.length
       ? `${faits.length} appelé${faits.length > 1 ? 's' : ''} sur ${pluriel(aAppeler.length, 'magasin')} à appeler aujourd’hui`
       : 'aucun magasin n’a ce jour d’appel pour l’instant'}</p>` : ''}
+    ${listeRappels()}
     <div class="ligne filtres-jours">
       <span class="ligne" role="group" aria-label="Ordre de la liste"><button class="btn" data-tri="jour" aria-pressed="${parJour}">Par jour d’appel</button><button class="btn" data-tri="nom" aria-pressed="${!parJour}">Par nom</button></span>
       <span class="ligne" role="group" aria-label="Afficher">
@@ -253,9 +254,83 @@ function vueMagasins() {
       ${[...groupes.values()].map(g => `<tbody>${g.titre ? `<tr class="titre-groupe j${g.j || 0}" ${g.magasins.some(visible) ? '' : 'hidden'}><th colspan="8">${g.titre} <span class="doux">(${g.magasins.length})</span></th></tr>` : ''}
         ${g.magasins.map(ligne).join('')}</tbody>`).join('')}
     </table></div>
-    <p class="doux" style="margin-top:12px">Touchez les lettres L M M J V pour choisir les jours où appeler un magasin. Appuyez sur le nom d’un magasin pour prendre sa commande : l’appel est alors noté tout seul. Sinon, utilisez « Appelé ».</p>`
+    <p class="doux" style="margin-top:12px">Touchez les lettres L M M J V pour choisir les jours où appeler un magasin. Appuyez sur le nom d’un magasin pour prendre sa commande : l’appel est alors noté tout seul. Sinon, utilisez « Appelé », ou « Pas répondu » pour choisir quand le rappeler.</p>`
       : '<div class="carte vide"><p>Ajoutez ici les magasins avec leur interlocuteur et leur numéro de téléphone.</p></div>'}`;
 }
+
+// ---------- Magasins à rappeler ----------
+// Un magasin qui n'a pas répondu garde l'heure du prochain essai ; le plus urgent est en haut.
+let rappelsOuverts = false;
+const aRappeler = () => donnees.magasins.filter(m => m.rappel).sort((a, b) => a.rappel.localeCompare(b.rappel) || a.nom.localeCompare(b.nom, 'fr'));
+const enRetard = m => m.rappel <= maintenant();
+const moment = () => aujourdhui() + '|' + donnees.magasins.filter(m => m.rappel && enRetard(m)).length;
+const heure = t => t.slice(11).replace(':', ' h ');
+function quandRappel(m) {
+  const j = m.rappel.slice(0, 10), a = aujourdhui();
+  const nom = j === a ? 'aujourd’hui' : j === decaler(a, 1) ? 'demain' : j === decaler(a, -1) ? 'hier' : enDate(j, { weekday: 'long', day: 'numeric', month: 'long' });
+  return `${nom} à ${heure(m.rappel)}`;
+}
+function listeRappels() {
+  const liste = aRappeler(), retard = liste.filter(enRetard).length;
+  const resume = !liste.length ? '<span class="doux">aucun</span>'
+    : `<span class="pastille">${liste.length}</span><span class="suite ${retard ? 'retard' : 'doux'}">${retard ? `${retard} à rappeler maintenant` : `prochain : ${esc(liste[0].nom)}, ${quandRappel(liste[0])}`}</span>`;
+  return `
+    <details class="legende-secteurs rappels ${retard ? 'urgent' : ''}" id="rappels" ${rappelsOuverts ? 'open' : ''}><summary>À rappeler ${resume}</summary>
+      ${liste.length ? `<ol>${liste.map(m => `
+        <li class="${enRetard(m) ? 'retard' : ''}"><span class="heure"><b class="nb">${heure(m.rappel)}</b><small>${enRetard(m) && m.rappel.startsWith(aujourdhui()) ? 'maintenant' : quandRappel(m).split(' à ')[0]}</small></span>
+          <span class="qui"><a href="#/appel/${m.id}"><b>${esc(m.nom)}</b></a><span>${[esc(m.interlocuteur), tel(m)].filter(Boolean).join(' · ')}</span>${note(m.note)}</span>
+          <span class="ligne"><button class="btn principal" data-appele="${m.id}" aria-label="${esc(m.nom)} a répondu">A répondu</button><button class="btn" data-rappeler="${m.id}" aria-label="Changer l’heure de rappel de ${esc(m.nom)}">Reporter</button><button class="btn" data-plus-rappeler="${m.id}" aria-label="Retirer ${esc(m.nom)} des rappels">Retirer</button></span></li>`).join('')}</ol>`
+        : '<p class="doux">Aucun magasin à rappeler. Quand un magasin ne répond pas, touchez « Pas répondu » sur sa ligne.</p>'}
+    </details>`;
+}
+
+// Fenêtre du choix de l'heure. Elle est hors de la page : une mise à jour de la liste ne la ferme pas.
+const fenetre = document.body.appendChild(document.createElement('dialog'));
+fenetre.className = 'choix-rappel';
+fenetre.setAttribute('aria-labelledby', 'titre-rappel');
+let idRappel = null;
+const ecrire = d => d.toLocaleString('sv-SE').slice(0, 16).replace(' ', 'T');
+const dans = minutes => ecrire(new Date(Math.ceil((Date.now() + minutes * 6e4) / 3e5) * 3e5)); // arrondi à 5 minutes
+function ouvrirRappel(id) {
+  const m = donnees.magasins.find(x => x.id === id), demain = ouvre(decaler(aujourdhui(), 1));
+  const propose = m.rappel && !enRetard(m) ? m.rappel : dans(60);
+  const choix = [['Dans 30 min', dans(30)], ['Dans 1 heure', dans(60)], ['Dans 2 heures', dans(120)],
+    [`${demain === decaler(aujourdhui(), 1) ? 'Demain' : JOURS[rang(demain)]} matin`, demain + 'T09:00']];
+  idRappel = id;
+  fenetre.innerHTML = `
+    <form novalidate><h2 id="titre-rappel">Rappeler ${esc(m.nom)}</h2>
+      <div class="rapides">${choix.map(([t, v]) => `<button type="button" class="btn" data-quand="${v}">${t}<small>${heure(v)}</small></button>`).join('')}</div>
+      <p class="doux">Ou choisissez le moment :</p>
+      <div class="precis"><label>Jour<input type="date" name="date" min="${aujourdhui()}" value="${propose.slice(0, 10)}"></label>
+        <label>Heure<input type="time" name="heure" value="${propose.slice(11)}"></label></div>
+      <p class="depasse" id="erreur-rappel" role="alert" hidden></p>
+      <div class="ligne"><button type="button" class="btn" data-fermer="1">Annuler</button><button class="btn principal">Enregistrer</button></div>
+    </form>`;
+  fenetre.showModal();
+}
+function noterRappel(id, rappel) {
+  const m = donnees.magasins.find(x => x.id === id);
+  if (!m) return dire('Ce magasin n’est plus dans la liste.', true);
+  m.rappel = rappel || null;
+  dire(rappel ? `${m.nom} : à rappeler ${quandRappel(m)}.` : `${m.nom} retiré des rappels.`);
+  agir('/api/magasins/' + id, 'PUT', { rappel });
+  if (location.hash.startsWith('#/appel/')) location.hash = '#/magasins'; // choisi pendant l'appel : retour à la liste
+  else if (!saisie) afficher();
+}
+fenetre.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (e.target === fenetre || b?.dataset.fermer) fenetre.close();
+  else if (b?.dataset.quand) { fenetre.close(); noterRappel(idRappel, b.dataset.quand); }
+});
+fenetre.addEventListener('submit', e => {
+  e.preventDefault();
+  const { date, heure: h } = e.target.elements, t = `${date.value}T${h.value}`, erreur = document.getElementById('erreur-rappel');
+  erreur.textContent = !date.value || !h.value ? 'Indiquez le jour et l’heure.' : t <= maintenant() ? 'Cette heure est déjà passée.' : '';
+  erreur.hidden = !erreur.textContent;
+  if (!erreur.hidden) return;
+  fenetre.close();
+  noterRappel(idRappel, t);
+});
 
 // Légende des secteurs : un rappel repliable, modifiable à la main.
 let legendeOuverte = false, legendeEdition = false, brouillon = null; // brouillon : texte en cours de frappe
@@ -289,7 +364,7 @@ async function enregistrerSecteurs(f) {
   afficher();
 }
 // <details> ne remonte pas l'événement « toggle » : on l'écoute à la capture.
-vue.addEventListener('toggle', e => { if (e.target.id === 'legende') legendeOuverte = e.target.open; }, true);
+vue.addEventListener('toggle', e => { if (e.target.id === 'legende') legendeOuverte = e.target.open; else if (e.target.id === 'rappels') rappelsOuverts = e.target.open; }, true);
 
 // Cache les lignes qui ne correspondent pas à la recherche, et les titres de jour devenus vides.
 function filtrerCarnet() {
@@ -678,7 +753,7 @@ function contact() {
   document.getElementById('contact').innerHTML = connu ? `<div class="carte contact">
     ${infos ? `<div class="ligne">${infos}</div>` : ''}
     ${autres.map(({ o, c, date }) => `<div class="ligne"><span>Déjà commandé le ${courte(o.jour)} : <b class="nb">${total(o.lignes)}</b> ${badge(c, date)}</span><a href="#/saisie/${o.id}">Modifier celle-ci</a></div>`).join('')}
-    <div><button type="button" class="btn" id="voir-historique" aria-expanded="false">Historique des commandes</button></div></div>` : '';
+    <div><button type="button" class="btn" id="voir-historique" aria-expanded="false">Historique des commandes</button>${m && saisie.client ? ` <button type="button" class="btn" data-rappeler="${m.id}">Pas répondu</button>` : ''}</div></div>` : '';
 }
 
 async function basculerHistorique(b) {
@@ -849,7 +924,7 @@ function afficher() {
   if (!donnees || glisse) return; // redessiner annulerait le geste en cours
   const [, page = '', n] = location.hash.split('/');
   saisie = null;
-  rendu = aujourdhui();
+  rendu = moment();
   const defile = [...vue.querySelectorAll('[data-defile]')].map(x => [x.dataset.defile, x.scrollTop]);
   vue.className = page === 'magasins' || page === 'repartition' ? 'large' : '';
   if (page === 'export') return ouvrirExport();
@@ -954,9 +1029,11 @@ vue.addEventListener('click', e => {
   } else if (d.appele) {
     const m = donnees.magasins.find(x => x.id === +d.appele);
     m.dernier_appel = maintenant();
+    m.rappel = null;
     afficher();
-    agir('/api/magasins/' + m.id, 'PUT', { dernier_appel: m.dernier_appel });
-  }
+    agir('/api/magasins/' + m.id, 'PUT', { dernier_appel: m.dernier_appel, rappel: '' });
+  } else if (d.rappeler) ouvrirRappel(+d.rappeler);
+  else if (d.plusRappeler) noterRappel(+d.plusRappeler, '');
   else if (d.tout) {
     const charge = d.valeur === 'true';
     if (!charge && !confirm('Décocher tous les produits de ce magasin ?')) return;

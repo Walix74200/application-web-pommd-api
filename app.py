@@ -138,6 +138,7 @@ class Magasin(db.Model):
     lng = db.Column(db.Float)
     arret = db.Column(db.Integer)  # minutes sur place ; vide = durée par défaut
     jours_appel = db.Column(db.String(5), nullable=False, default='', server_default='')  # « 14 » = lundi et jeudi
+    rappel = db.Column(db.String(16))  # AAAA-MM-JJTHH:MM : n'a pas répondu, à rappeler à ce moment
 
 
 class Passage(db.Model):
@@ -492,7 +493,7 @@ def journee(jour):
         'jours': {j: camions_json(j, existants, noms, poids_max) for j, existants in semaine.items()},
         'magasins': [{'id': m.id, 'nom': m.nom, 'interlocuteur': m.interlocuteur, 'telephone': m.telephone,
                       'note': m.note, 'dernier_appel': m.dernier_appel, 'adresse': m.adresse,
-                      'jours_appel': m.jours_appel}
+                      'jours_appel': m.jours_appel, 'rappel': m.rappel}
                      for m in sorted(Magasin.query, key=lambda m: m.nom.casefold())],
         'secteurs': (db.session.get(Reglage, 'secteurs') or Reglage(valeur='')).valeur,
     }
@@ -530,6 +531,7 @@ def verifier_termine(commande):
 
 def enregistrer_commande(commande, data):
     """Crée (commande=None) ou modifie une commande."""
+    nouvelle = commande is None
     jour = lire_date(data.get('date'))
     magasin = lire_texte(data.get('magasin'), 'Nom du magasin')
     brutes = data.get('lignes')
@@ -587,10 +589,12 @@ def enregistrer_commande(commande, data):
     db.session.add(commande)
     if ancien is not None and ancien is not camion:
         renumeroter(sorted((c for c in ancien.commandes if c is not commande), key=lambda c: c.position))
-    if data.get('appel'):  # commande prise au téléphone depuis la liste des magasins
+    if data.get('appel') or nouvelle:
         for m in Magasin.query:
             if m.nom.casefold() == magasin.casefold():
-                m.dernier_appel = lire_appel(data['appel'])
+                m.rappel = None  # il a commandé : plus besoin de le rappeler
+                if data.get('appel'):  # commande prise au téléphone depuis la liste des magasins
+                    m.dernier_appel = lire_appel(data['appel'])
     return valider(jour)
 
 
@@ -799,6 +803,11 @@ def remplir_magasin(magasin, data):
         magasin.interlocuteur = lire_note(data['interlocuteur'], 100)
     if 'dernier_appel' in data:
         magasin.dernier_appel = lire_appel(data['dernier_appel'])
+    if 'rappel' in data:
+        rappel = lire_appel(data['rappel'])
+        if rappel and len(rappel) == 10:
+            abort(400, "Indiquez aussi l'heure du rappel.")
+        magasin.rappel = rappel
     if 'jours_appel' in data:
         jours = data['jours_appel']
         if not isinstance(jours, str) or not set(jours) <= set('12345'):
