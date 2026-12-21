@@ -58,7 +58,9 @@ main.large{max-width:1600px}
 .plan-choix{height:min(45vh,460px);min-height:260px;z-index:0;background:#e2e7e1}
 .info-carte{padding:8px 12px}
 .sans-lieu{margin:4px 0 0;color:var(--rouge);overflow-wrap:anywhere}
-.point-choix{background:var(--vert)}
+.repere .point-choix{background:var(--vert)}
+.repere .point-choix.retenu{background:var(--jaune);color:var(--encre);border-color:var(--encre)}
+.legende-coche{padding:1px 8px;border:2px solid var(--encre);border-radius:14px;background:var(--jaune);font-weight:600}
 .leaflet-popup-content{font:16px/1.35 system-ui,"Segoe UI",sans-serif}
 /* Liste des magasins */
 .tableau{position:relative;overflow-x:auto;border:1px solid var(--trait);border-radius:8px;background:#fff}
@@ -109,6 +111,18 @@ main.large{max-width:1600px}
 .rappels li .ligne{gap:6px}
 .rappels li .btn{min-height:44px;padding:4px 12px}
 .carnet tbody th small.a-rappeler{display:block;padding:0 12px 6px;font-size:.9rem;font-weight:600}
+.signalements ul{display:block;list-style:none;margin:0;padding:0}
+.legende-secteurs.signalements ul{margin:0 12px 4px}
+.contact .signalements li:first-child{border-top:0;padding-bottom:0}
+.legende-secteurs.signalements{border-color:var(--jaune);background:var(--jaune-clair)}
+.signalements li{display:flex;flex-wrap:wrap;align-items:center;gap:6px 16px;padding:10px 0;border-top:1px solid var(--trait);color:var(--encre)}
+.signalements .ou{flex:0 1 260px;overflow-wrap:anywhere}
+.signalements .ou a{color:inherit}
+.signalements .qui{flex:1 1 220px;min-width:0;display:grid;gap:2px;overflow-wrap:anywhere}
+.contact .signalements{padding:10px 14px;border:1px solid var(--jaune);border-radius:8px;background:var(--jaune-clair)}
+.carnet tbody th small.a-signaler{display:block;margin:0 12px 6px;padding:2px 8px;border-radius:6px;background:var(--jaune-clair);border:1px solid var(--jaune);font-size:.9rem;font-weight:400;overflow-wrap:anywhere}
+.charge-totale b{font-size:1.25rem}
+.choix-rappel textarea{display:block;width:100%;margin:8px 0 14px;padding:10px;font:inherit;font-weight:400}
 .choix-rappel{width:min(460px,calc(100vw - 24px));padding:20px;border:0;border-radius:12px;color:inherit}
 .choix-rappel::backdrop{background:rgba(23,37,28,.5)}
 .choix-rappel .rapides,.choix-rappel .precis{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:14px 0}

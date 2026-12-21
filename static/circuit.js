@@ -176,6 +176,12 @@ function feuilleHistorique(t) {
       <tbody><tr><td><ul>${t.extras.filter(e => e.sorte === 'plus').map(article).join('')}</ul></td><td><ul>${t.extras.filter(e => e.sorte === 'retour').map(article).join('')}</ul></td></tr></tbody></table>`;
 }
 
+// Poids de tout le camion, à côté du nombre de magasins.
+function poidsEtMagasins(t) {
+  const somme = enKg => t.commandes.reduce((s, o) => o.lignes.reduce((x, l) => (l.unite === 'kg') === enKg ? x + l.quantite : x, s), 0), pieces = somme(false);
+  return `<span class="charge-totale"><b class="nb">${kg(somme(true))} kg${pieces ? ` + ${kg(pieces)} pièces` : ''}</b> / <span class="nb">${pluriel(t.commandes.length, 'magasin')}</span></span>`;
+}
+
 const alerteDepot = () => donnees.depot ? '' : `<div class="carte attente-carte"><p><b>Indiquez d’abord le point de départ des camions</b> (votre entrepôt) : tous les trajets partent de là et y reviennent.</p><button class="btn principal" data-depot="1">Indiquer l’adresse</button></div>`;
 
 // Où en est le livreur : magasins livrés, dernier livré, prochain arrêt et avance ou retard sur l'heure prévue.
@@ -215,7 +221,7 @@ function vueTous() {
   return `${alerteDepot()}
     ${liste.length ? liste.map(t => `
       <section class="carte bande tournee-carte" style="--c:${teinte(t)}">
-        <div class="tete"><h2>${esc(nomCamion(t))}</h2><span class="nb">${pluriel(t.commandes.length, 'magasin')}</span></div>
+        <div class="tete"><h2>${esc(nomCamion(t))}</h2>${poidsEtMagasins(t)}</div>
         <p>${t.livreur ? 'Livreur : <b>' + esc(nomLivreur(t.livreur) || '?') + '</b>' : '<span class="alerte">Aucun livreur</span>'}</p>
         <p>${resume(t)}</p>
         ${avancement(t)}
@@ -228,7 +234,7 @@ function vueTous() {
 function vueCamion(t) {
   const h = plan(t), sans = sansAdresse(t), n = t.commandes.length;
   return `${alerteDepot()}
-    <div class="tete" style="margin-bottom:12px"><h2 style="color:${teinte(t)}">${esc(nomCamion(t))}</h2><span class="nb">${pluriel(n, 'magasin')}</span></div>
+    <div class="tete" style="margin-bottom:12px"><h2 style="color:${teinte(t)}">${esc(nomCamion(t))}</h2>${poidsEtMagasins(t)}</div>
     <div class="champs">
       <label>Livreur<select data-livreur="${t.numero}">
         <option value="0">Aucun</option>${donnees.livreurs.map(l => `<option value="${l.id}" ${l.id === t.livreur ? 'selected' : ''}>${esc(l.nom)}</option>`).join('')}</select></label>

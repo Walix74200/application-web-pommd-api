@@ -12,10 +12,12 @@ const cleTournee = t => t.date + '|' + t.numero;
 const tournee = () => donnees.tournees.find(t => cleTournee(t) === choix);
 const avecTrajet = t => ({ ...t, trajet: t.trajet || calcules.get(t.cle) || null });
 const place = o => o.lieu && o.lieu.lat !== null;
-const quelJour = j => j === aujourdhui() ? 'Aujourd’hui' : j === decaler(aujourdhui(), 1) ? 'Demain' : JOURS[rang(j)] + ' ' + enDate(j, { day: 'numeric' });
+// Le jour vient du serveur : une tablette mal réglée ne débloque pas la tournée d'un autre jour.
+const duJour = t => t.date === donnees.aujourdhui;
+const quelJour = j => j === donnees.aujourdhui ? 'Aujourd’hui' : j === decaler(donnees.aujourdhui, 1) ? 'Demain' : JOURS[rang(j)] + ' ' + enDate(j, { day: 'numeric' });
 
 async function charger() {
-  const d = await api('/api/livreur?jour=' + aujourdhui());
+  const d = await api('/api/livreur');
   if (enCours) return;
   const change = JSON.stringify(d) !== confirmees;
   donnees = d; confirmees = JSON.stringify(d);
@@ -36,15 +38,16 @@ function afficher() {
   if (!t.trajet && t.cle && !calcules.has(t.cle)) calculer(t.cle);
   haut.innerHTML = donnees.tournees.length > 1 ? `<div class="choix-camions">${donnees.tournees.map(x => `
     <button class="btn camion-choix" style="--c:${teinte(x)}" data-tournee="${cleTournee(x)}" aria-pressed="${cleTournee(x) === choix}">${quelJour(x.date)} · ${esc(nomCamion(x))}</button>`).join('')}</div>` : '';
-  const restants = t.commandes.filter(o => !o.livre_a), prochain = t.date === aujourdhui() ? restants[0] : null;
+  const restants = t.commandes.filter(o => !o.livre_a), jourJ = duJour(t), prochain = jourJ ? restants[0] : null;
   const faits = t.commandes.length - restants.length;
   panneau.innerHTML = `
     <section class="carte bande" style="--c:${teinte(t)}">
       <div class="tete"><h2>${quelJour(t.date)} · ${esc(nomCamion(t))}</h2><span class="nb">${faits} / ${pluriel(t.commandes.length, 'magasin')}</span></div>
       <p>${t.depart ? `Départ <b>${heure(enMinutes(t.depart))}</b>` : 'Heure de départ pas encore indiquée'}${h ? ` · retour vers <b>${heure(h.retour)}</b> · <span class="nb">${km(h.distance)}</span>` : ''}</p>
-      ${restants.length > 0 && restants.some(place) ? `<a class="btn" href="${toutGps(t, restants)}" target="_blank" rel="noopener">Ouvrir la suite de la tournée dans Google Maps</a>` : ''}
+      ${jourJ && restants.some(place) ? `<a class="btn" href="${toutGps(t, restants)}" target="_blank" rel="noopener">Ouvrir la suite de la tournée dans Google Maps</a>` : ''}
     </section>
-    ${prochain ? `<h2 class="titre-section">Prochain arrêt</h2>${arret(t, prochain, h, true)}` : t.date === aujourdhui() && !restants.length ? '<div class="carte rappel"><b>Tous les magasins sont livrés.</b> Bon retour !</div>' : ''}
+    ${jourJ ? '' : `<div class="carte attente-carte"><b>Ce n’est pas la tournée d’aujourd’hui.</b> Vous pouvez la consulter. La navigation et les autres boutons s’ouvriront le ${enDate(t.date, { weekday: 'long', day: 'numeric', month: 'long' })}.</div>`}
+    ${prochain ? `<h2 class="titre-section">Prochain arrêt</h2>${arret(t, prochain, h, true)}` : jourJ && !restants.length ? '<div class="carte rappel"><b>Tous les magasins sont livrés.</b> Bon retour !</div>' : ''}
     <h2 class="titre-section">Tous les arrêts, dans l’ordre</h2>
     <ol class="liste">${t.commandes.map(o => `<li>${arret(t, o, h, false)}</li>`).join('')}</ol>
     ${h ? `<p class="somme">Retour au dépôt vers <b>${heure(h.retour)}</b>${donnees.depot?.adresse ? ` <span class="doux">· ${esc(donnees.depot.adresse)}</span>` : ''}</p>` : ''}`;
@@ -53,21 +56,25 @@ function afficher() {
 
 function arret(t, o, h, grand) {
   const a = h?.arrets[t.commandes.indexOf(o)], l = o.lieu;
-  const tel = l?.telephone ? `<a class="btn" href="tel:${esc(l.telephone.replace(/[^+\d]/g, ''))}">Appeler</a>` : '';
+  const jourJ = duJour(t), s = o.signalement;
+  const tel = jourJ && l?.telephone ? `<a class="btn" href="tel:${esc(l.telephone.replace(/[^+\d]/g, ''))}">Appeler</a>` : '';
   return `
-    <article class="carte arret-livreur ${grand ? 'prochain' : ''} ${o.livre_a ? 'fait' : ''}">
+    <article class="carte arret-livreur ${grand ? 'prochain' : ''} ${o.livre_a ? 'fait' : ''}" data-arret="${o.id}">
       <div class="tete"><h3><span class="num" style="background:${teinte(t)}">${o.position}</span> ${esc(o.magasin)}</h3>
         ${o.livre_a ? `<b class="prise">Livré à ${heure(enMinutes(o.livre_a.slice(11)))}</b>` : a ? `<b class="nb">${heure(a.arrivee)}</b>` : ''}</div>
       <p class="doux">${place(o) ? esc(l.adresse || 'Position sur la carte') : '<span class="alerte">Adresse non renseignée : demandez au bureau.</span>'}</p>
-      ${l?.interlocuteur ? `<p>Contact : ${esc(l.interlocuteur)}${l.telephone ? ' · ' + esc(l.telephone) : ''}</p>` : ''}
+      ${l?.interlocuteur || l?.telephone ? `<p>Contact : ${[l.interlocuteur, l.telephone].filter(Boolean).map(esc).join(' · ')}</p>` : ''}
       <p><b>${enCaisses(o.lignes)}</b></p>
       ${grand ? `<p class="doux">${o.lignes.map(x => `${esc(x.produit)}${x.kg_caisse === 14 ? ' (caisses de 14 kg)' : ''} : ${enCaisses([x])}`).join(' · ')}</p>` : ''}
       ${o.note ? `<div class="note">${esc(o.note)}</div>` : ''}
-      <div class="ligne">
+      ${o.anciens.map(x => `<div class="note"><b>Noté à la livraison du ${enDate(x.jour, { day: 'numeric', month: 'long' })} par ${esc(x.livreur)} :</b> ${esc(x.texte)}</div>`).join('')}
+      ${s ? `<div class="note"><b>Note de ${esc(s.livreur)} :</b> ${esc(s.texte)}</div>` : ''}
+      ${jourJ ? `<div class="ligne">
         ${place(o) && !o.livre_a ? `<a class="btn ${grand ? 'principal' : ''}" href="${lienGps(l)}" target="_blank" rel="noopener">Y aller (Google Maps)</a><a class="btn" href="${lienWaze(l)}" target="_blank" rel="noopener">Waze</a>` : ''}
         ${tel}
-        ${t.date === aujourdhui() ? (o.livre_a ? `<button class="btn" data-annuler="${o.id}">Annuler « livré »</button>` : `<button class="btn ${grand ? 'principal' : ''}" data-livre="${o.id}">Livré</button>`) : ''}
-      </div>
+        <button class="btn" data-noter="${o.id}">${s ? 'Modifier la note' : 'Ajouter une note'}</button>
+        ${o.livre_a ? `<button class="btn" data-annuler="${o.id}">Annuler « livré »</button>` : `<button class="btn ${grand ? 'principal' : ''}" data-livre="${o.id}">Livré</button>`}
+      </div>` : ''}
     </article>`;
 }
 
@@ -80,7 +87,7 @@ function toutGps(t, restants) {
 
 function dessiner(t) {
   calque.clearLayers();
-  const points = dessinerTournee(calque, t, teinte(t), { epais: true, clic: o => document.querySelector(`[data-livre="${o.id}"], [data-annuler="${o.id}"]`)?.closest('article').scrollIntoView({ block: 'center', behavior: 'smooth' }) });
+  const points = dessinerTournee(calque, t, teinte(t), { epais: true, clic: o => document.querySelector(`[data-arret="${o.id}"]`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }) });
   if (donnees.depot) {
     L.marker([donnees.depot.lat, donnees.depot.lng], { icon: DEPOT() }).bindTooltip('Dépôt').addTo(calque);
     points.push([donnees.depot.lat, donnees.depot.lng]);
@@ -101,7 +108,7 @@ async function marquer(id, livre) {
   afficher();
   enCours++;
   try {
-    const d = await api('/api/livreur/livre/' + id + '?jour=' + aujourdhui(), 'PUT', { livre, heure: o.livre_a });
+    const d = await api('/api/livreur/livre/' + id, 'PUT', { livre, heure: o.livre_a });
     donnees = d; confirmees = JSON.stringify(d);
   } catch (e) {
     dire(e.message, true);
@@ -110,10 +117,54 @@ async function marquer(id, livre) {
   afficher();
 }
 
+// ---------- Note sur un magasin ----------
+// La fenêtre est hors de la page : une mise à jour des tournées n'efface pas ce qui est en cours de frappe.
+const fenetre = document.body.appendChild(document.createElement('dialog'));
+fenetre.className = 'choix-rappel';
+fenetre.setAttribute('aria-labelledby', 'titre-note');
+function ouvrirNote(id) {
+  const o = donnees.tournees.flatMap(t => t.commandes).find(x => x.id === id);
+  fenetre.innerHTML = `
+    <form novalidate data-commande="${id}"><h2 id="titre-note">Note pour ${esc(o.magasin)}</h2>
+      <label>Un manque, un problème ? Le bureau verra cette note à la prochaine commande du magasin.
+        <textarea name="texte" rows="4" maxlength="300" placeholder="Ex. : il manquait 2 caisses de Gala">${esc(o.signalement?.texte || '')}</textarea></label>
+      <p class="depasse" id="erreur-note" role="alert" hidden></p>
+      <div class="ligne"><button type="button" class="btn" data-fermer="1">Annuler</button>${o.signalement ? '<button type="button" class="btn danger" data-effacer="1">Effacer la note</button>' : ''}<button class="btn principal">Enregistrer</button></div>
+    </form>`;
+  fenetre.showModal();
+}
+async function garderNote(texte) {
+  const f = fenetre.querySelector('form'), erreur = document.getElementById('erreur-note'), boutons = f.querySelectorAll('button');
+  boutons.forEach(b => { b.disabled = true; });
+  enCours++;
+  try {
+    const d = await api('/api/livreur/note/' + f.dataset.commande, 'PUT', { texte });
+    donnees = d; confirmees = JSON.stringify(d);
+    fenetre.close();
+    dire(texte ? 'Note enregistrée. Le bureau la verra à la prochaine commande.' : 'Note effacée.');
+    afficher();
+  } catch (e) { // on garde la fenêtre et le texte pour réessayer
+    erreur.textContent = e.message; erreur.hidden = false;
+    boutons.forEach(b => { b.disabled = false; });
+  } finally { enCours--; }
+}
+fenetre.addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (b?.dataset.fermer) fenetre.close();
+  else if (b?.dataset.effacer) garderNote('');
+});
+fenetre.addEventListener('submit', e => {
+  e.preventDefault();
+  const texte = e.target.elements.texte.value.trim(), erreur = document.getElementById('erreur-note');
+  if (texte) return garderNote(texte);
+  erreur.textContent = 'Écrivez la note.'; erreur.hidden = false;
+});
+
 document.addEventListener('click', e => {
   const b = e.target.closest('button');
   if (!b || !donnees) return;
   if (b.dataset.tournee) { choix = b.dataset.tournee; afficher(); scrollTo(0, 0); }
+  else if (b.dataset.noter) ouvrirNote(+b.dataset.noter);
   else if (b.dataset.livre) marquer(+b.dataset.livre, true);
   else if (b.dataset.annuler && confirm('Ce magasin n’est pas encore livré ?')) marquer(+b.dataset.annuler, false);
 });

@@ -228,7 +228,7 @@ function vueMagasins() {
     const lignes = prises.get(m.nom.toLowerCase()), j = prochainJour(m), fait = semaine && m.jours_appel.includes(aujourd) && appeleAujourdhui(m);
     return `
         <tr data-id="${m.id}" class="${j ? 'j' + j : 'j0'}${fait ? ' appele' : ''}" ${visible(m) ? '' : 'hidden'}>
-          <th scope="row"><a href="#/appel/${m.id}">${esc(m.nom)}</a>${fait ? '<small class="ok">✓ appelé aujourd’hui</small>' : ''}${m.rappel ? `<small class="a-rappeler ${enRetard(m) ? 'retard' : ''}">À rappeler ${quandRappel(m)}</small>` : ''}</th>
+          <th scope="row"><a href="#/appel/${m.id}">${esc(m.nom)}</a>${fait ? '<small class="ok">✓ appelé aujourd’hui</small>' : ''}${m.rappel ? `<small class="a-rappeler ${enRetard(m) ? 'retard' : ''}">À rappeler ${quandRappel(m)}</small>` : ''}${signalements(m.nom).length ? `<small class="a-signaler">Note de livreur : ${signalements(m.nom).map(s => esc(s.texte)).join(' · ')}</small>` : ''}</th>
           <td>${pastillesJours(m)}</td>
           <td>${esc(m.interlocuteur)}</td>
           <td>${tel(m)}</td>
@@ -246,6 +246,7 @@ function vueMagasins() {
     ${semaine ? `<p class="bilan-appels j${aujourd}"><b>${JOURS[aujourd - 1]} :</b> ${aAppeler.length
       ? `${faits.length} appelé${faits.length > 1 ? 's' : ''} sur ${pluriel(aAppeler.length, 'magasin')} à appeler aujourd’hui`
       : 'aucun magasin n’a ce jour d’appel pour l’instant'}</p>` : ''}
+    ${listeSignalements()}
     ${listeRappels()}
     <div class="ligne filtres-jours">
       <span class="ligne" role="group" aria-label="Ordre de la liste"><button class="btn" data-tri="jour" aria-pressed="${parJour}">Par jour d’appel</button><button class="btn" data-tri="nom" aria-pressed="${!parJour}">Par nom</button></span>
@@ -261,6 +262,22 @@ function vueMagasins() {
     </table></div>
     <p class="doux" style="margin-top:12px">Touchez les lettres L M M J V pour choisir les jours où appeler un magasin. Appuyez sur le nom d’un magasin pour prendre sa commande : l’appel est alors noté tout seul. Sinon, utilisez « Appelé », ou « Pas répondu » pour choisir quand le rappeler.</p>`
       : '<div class="carte vide"><p>Ajoutez ici les magasins avec leur interlocuteur et leur numéro de téléphone.</p></div>'}`;
+}
+
+// ---------- Notes des livreurs ----------
+// Un manque ou un problème noté pendant la tournée : rappelé au magasin jusqu'à « Réglé ».
+let signalementsOuverts = true;
+const signalements = nom => donnees.signalements.filter(s => memeNom(s.magasin, nom));
+const ligneSignalement = s => `<span class="qui"><span>${esc(s.texte)}</span><small class="doux">${esc(s.livreur)}, livraison du ${enDate(s.jour, { weekday: 'long', day: 'numeric', month: 'long' })}</small></span>
+  <button type="button" class="btn" data-regle="${s.id}" aria-label="Note réglée pour ${esc(s.magasin)}">Réglé</button>`;
+function listeSignalements() {
+  const liste = donnees.signalements;
+  return liste.length ? `
+    <details class="legende-secteurs signalements" id="signalements" ${signalementsOuverts ? 'open' : ''}><summary>Notes des livreurs <span class="pastille">${liste.length}</span></summary>
+      <ul>${liste.map(s => {
+        const m = donnees.magasins.find(x => memeNom(x.nom, s.magasin));
+        return `<li><b class="ou">${m ? `<a href="#/appel/${m.id}">${esc(s.magasin)}</a>` : esc(s.magasin)}</b>${ligneSignalement(s)}</li>`; }).join('')}</ul>
+    </details>` : '';
 }
 
 // ---------- Magasins à rappeler ----------
@@ -369,7 +386,7 @@ async function enregistrerSecteurs(f) {
   afficher();
 }
 // <details> ne remonte pas l'événement « toggle » : on l'écoute à la capture.
-vue.addEventListener('toggle', e => { if (e.target.id === 'legende') legendeOuverte = e.target.open; else if (e.target.id === 'rappels') rappelsOuverts = e.target.open; }, true);
+vue.addEventListener('toggle', e => { if (e.target.id === 'legende') legendeOuverte = e.target.open; else if (e.target.id === 'rappels') rappelsOuverts = e.target.open; else if (e.target.id === 'signalements') signalementsOuverts = e.target.open; }, true);
 
 // Cache les lignes qui ne correspondent pas à la recherche, et les titres de jour devenus vides.
 function filtrerCarnet() {
@@ -468,7 +485,8 @@ let chercheAttente = ''; // recherche dans « À répartir »
 const secteur = nom => (nom.match(/^(\d+)\s/) || [])[1];
 const trouve = (nom, q) => !q || (/^\d+$/.test(q) ? secteur(nom) !== undefined && +secteur(nom) === +q : nom.toLowerCase().includes(q.toLowerCase()));
 // Le poids affiché en haut de la liste est celui des magasins trouvés, ou de tous sans recherche.
-const poidsAttente = () => total(donnees.a_repartir.filter(o => !listeOuverte || trouve(o.magasin, chercheAttente)).flatMap(o => o.lignes));
+const affichees = () => donnees.a_repartir.filter(o => !listeOuverte || trouve(o.magasin, chercheAttente));
+const poidsAttente = () => total(affichees().flatMap(o => o.lignes));
 function filtrerAttente() {
   let vus = 0, tous = 0;
   const poidsVus = document.getElementById('poids-attente');
@@ -479,9 +497,10 @@ function filtrerAttente() {
   });
   const info = document.getElementById('info-cherche');
   if (info) info.textContent = infoCherche(vus, tous);
+  if (carteOuverte) montrerCarte();
 }
-// Vue carte : les magasins cochés dans « À répartir ». Rien n'est téléchargé tant qu'on n'a pas touché le bouton.
-let carteOuverte = false, carteChoix = null, calqueChoix = null, cadreChoix = '', chargementCarte = null;
+// Vue carte : les magasins de « À répartir » ; la recherche y cache les mêmes que dans la liste. Rien n'est téléchargé tant qu'on n'a pas touché le bouton.
+let carteOuverte = false, carteChoix = null, calqueChoix = null, cadreChoix = '', dessinChoix = '', chargementCarte = null;
 const zoneCarte = document.createElement('section'); // gardée d'un affichage à l'autre, pour ne pas perdre le zoom
 zoneCarte.className = 'carte-choix';
 zoneCarte.innerHTML = '<div class="plan-choix"></div><div class="info-carte" aria-live="polite"></div>';
@@ -508,7 +527,8 @@ function ficheDe(nom) {
 }
 
 async function montrerCarte() {
-  document.getElementById('place-carte').append(zoneCarte);
+  const place = document.getElementById('place-carte');
+  if (zoneCarte.parentNode !== place) place.append(zoneCarte);
   const info = zoneCarte.querySelector('.info-carte');
   if (!window.L) {
     info.textContent = 'Chargement de la carte…';
@@ -524,22 +544,28 @@ async function montrerCarte() {
     L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; contributeurs OpenStreetMap' }).addTo(carteChoix);
     calqueChoix = L.featureGroup().addTo(carteChoix);
   }
-  const cochees = donnees.a_repartir.filter(o => choisies.has(o.id)).sort((a, b) => a.magasin.localeCompare(b.magasin, 'fr'));
-  const avecLieu = cochees.map(o => ({ o, m: ficheDe(o.magasin) }));
-  const places = avecLieu.filter(x => x.m && x.m.lat !== null), sans = avecLieu.filter(x => !places.includes(x));
-  info.innerHTML = !cochees.length ? 'Cochez des magasins dans « À répartir » : ils apparaîtront ici.'
-    : `<b>${pluriel(places.length, 'magasin')} sur la carte</b>${places.length ? ' · touchez un repère pour voir son nom' : ''}${sans.length ? `
+  const liste = affichees().sort((a, b) => a.magasin.localeCompare(b.magasin, 'fr')).map(o => ({ o, m: ficheDe(o.magasin) }));
+  const places = liste.filter(x => x.m && x.m.lat != null), sans = liste.filter(x => !places.includes(x));
+  const coches = places.filter(x => choisies.has(x.o.id)).length;
+  info.innerHTML = !liste.length ? (donnees.a_repartir.length ? 'Aucun magasin ne correspond à la recherche.' : 'Aucune commande à répartir.')
+    : `<b>${pluriel(places.length, 'magasin')} sur la carte</b>${coches ? ` · <span class="legende-coche">${coches} coché${coches > 1 ? 's' : ''}</span>` : ''}${places.length ? ' · touchez un repère pour voir son nom' : ''}${sans.length ? `
       <p class="sans-lieu"><b>Sans position connue :</b> ${sans.map(x => esc(x.o.magasin)).join(', ')}. Leur adresse se place dans Circuit, une fois le magasin dans un camion.</p>` : ''}`;
-  const cle = places.map(({ o, m }) => [o.id, m.lat, m.lng, total(o.lignes)].join()).join('|');
   carteChoix.invalidateSize();
-  if (cle === cadreChoix) return;
-  cadreChoix = cle;
-  calqueChoix.clearLayers();
-  for (const { o, m } of places) {
-    L.marker([m.lat, m.lng], { title: o.magasin, alt: o.magasin, icon: L.divIcon({ className: 'repere', iconSize: [30, 30], iconAnchor: [15, 15], html: `<span class="point-choix">${esc(secteur(o.magasin) || '●')}</span>` }) })
-      .bindPopup(`<b>${esc(o.magasin)}</b><br>${total(o.lignes)}${m.adresse ? `<br>${esc(m.adresse)}` : ''}`).addTo(calqueChoix);
+  const cadre = places.map(({ o, m }) => [o.id, m.lat, m.lng].join()).join('|');
+  const dessin = places.map(({ o, m }) => [o.id, m.lat, m.lng, choisies.has(o.id), o.magasin, total(o.lignes)].join()).join('|');
+  if (dessin !== dessinChoix) {
+    dessinChoix = dessin;
+    calqueChoix.clearLayers();
+    for (const { o, m } of places) {
+      const coche = choisies.has(o.id);
+      L.marker([m.lat, m.lng], { title: o.magasin, alt: o.magasin, zIndexOffset: coche ? 1000 : 0, icon: L.divIcon({ className: 'repere', iconSize: [30, 30], iconAnchor: [15, 15], html: `<span class="point-choix ${coche ? 'retenu' : ''}">${esc(secteur(o.magasin) || '●')}</span>` }) })
+        .bindPopup(`<b>${esc(o.magasin)}</b><br>${total(o.lignes)}${m.adresse ? `<br>${esc(m.adresse)}` : ''}`).addTo(calqueChoix);
+    }
   }
-  if (places.length) carteChoix.fitBounds(calqueChoix.getBounds(), { paddingTopLeft: [60, 30], paddingBottomRight: [30, 35], maxZoom: 13, animate: false }); // sans animation : en cochant vite, le cadrage serait ignoré
+  // On ne recadre que si les magasins affichés changent : cocher garde le zoom en cours.
+  if (cadre === cadreChoix) return;
+  cadreChoix = cadre;
+  if (places.length) carteChoix.fitBounds(calqueChoix.getBounds(), { paddingTopLeft: [60, 30], paddingBottomRight: [30, 35], maxZoom: 13, animate: false }); // sans animation : en tapant vite, le cadrage serait ignoré
 }
 
 const infoCherche = (vus, tous) => chercheAttente ? (vus ? `${vus} sur ${tous}` : 'Aucun magasin') : '';
@@ -576,12 +602,19 @@ function vueRepartition() {
       </section>
     </div>
     <h2 style="margin-top:28px">Détail des camions du ${titre}</h2>
-    <p class="doux">Dans chaque camion, le n° 1 est livré en premier, donc chargé en dernier. Utilisez les flèches pour changer l’ordre. « Enlever » remet un magasin dans « À répartir ».</p>
+    <p class="doux">Dans chaque camion, le n° 1 est livré en premier, donc chargé en dernier. L’ordre se change dans <a href="/circuit">Circuit</a>. « Enlever » remet un magasin dans « À répartir ».</p>
     <div class="camions">${camions().map(carteCamion).join('')}</div>
     <button class="btn" id="ajout-camion" style="width:100%;margin-top:16px">Ajouter un camion</button>`;
 }
 
 const imprimer = c => `<button class="btn" data-imprimer="${c.numero}">Imprimer la feuille</button>`;
+// L'ordre a pu changer dans Circuit à l'instant : on le relit avant d'imprimer.
+async function imprimerFeuille(n) {
+  await file;
+  await actualiser().catch(() => {});
+  document.getElementById('feuille').innerHTML = feuille(camion(n));
+  print();
+}
 const renommer = c => `<button class="btn" data-nommer="${c.numero}">Renommer</button>`;
 
 function carteCamion(c) {
@@ -595,9 +628,7 @@ function carteCamion(c) {
         <li><span class="num">${o.position}</span>
           <div class="corps"><b>${esc(o.magasin)}</b><br><span class="doux nb">${total(o.lignes)}</span></div>
           ${o.termine ? '<span class="prise">Terminé</span>' : `
-          <div class="gestes"><button class="btn carre" data-monter="${o.id}" ${o.position === 1 ? 'disabled' : ''} aria-label="Livrer ${esc(o.magasin)} plus tôt">↑</button>
-          <button class="btn carre" data-descendre="${o.id}" ${o.position === n ? 'disabled' : ''} aria-label="Livrer ${esc(o.magasin)} plus tard">↓</button>
-          <button class="btn danger" data-enlever="${o.id}" aria-label="Remettre ${esc(o.magasin)} à répartir">Enlever</button></div>`}</li>`).join('')}</ol>` : '<p class="doux">Vide</p>'}
+          <div class="gestes"><button class="btn danger" data-enlever="${o.id}" aria-label="Remettre ${esc(o.magasin)} à répartir">Enlever</button></div>`}</li>`).join('')}</ol>` : '<p class="doux">Vide</p>'}
       <div class="ligne">${renommer(c)}
         ${c.limite ? '' : `<button class="btn" data-limite="${c.numero}">Limite de poids</button>`}
         ${n ? imprimer(c) : ''}
@@ -843,9 +874,10 @@ function contact() {
   const nom = vue.querySelector('#commande [name=magasin]').value, m = donnees.magasins.find(x => memeNom(x.nom, nom));
   const autres = commandes().filter(x => x.o.id !== saisie.id && !x.o.termine && memeNom(x.o.magasin, nom));
   const infos = m ? [m.interlocuteur && `<b>${esc(m.interlocuteur)}</b>`, tel(m), note(m.note)].filter(Boolean).join(' ') : '';
-  const connu = m || catalogue.magasins.some(x => memeNom(x, nom));
+  const notes = signalements(nom), connu = m || notes.length || catalogue.magasins.some(x => memeNom(x, nom));
   document.getElementById('historique').innerHTML = '';
   document.getElementById('contact').innerHTML = connu ? `<div class="carte contact">
+    ${notes.length ? `<div class="signalements"><b>À ne pas oublier, noté par le livreur :</b><ul>${notes.map(s => `<li>${ligneSignalement(s)}</li>`).join('')}</ul></div>` : ''}
     ${infos ? `<div class="ligne">${infos}</div>` : ''}
     ${autres.map(({ o, c, date }) => `<div class="ligne"><span>Déjà commandé le ${courte(o.jour)} : <b class="nb">${total(o.lignes)}</b> ${badge(c, date)}</span><a href="#/saisie/${o.id}">Modifier celle-ci</a></div>`).join('')}
     <div><button type="button" class="btn" id="voir-historique" aria-expanded="false">Historique des commandes</button>${m && saisie.client ? ` <button type="button" class="btn" data-rappeler="${m.id}">Pas répondu</button>` : ''}</div></div>` : '';
@@ -1143,12 +1175,12 @@ vue.addEventListener('click', e => {
     trouver(+d.tout).o.lignes.forEach(l => { l.charge = charge; });
     afficher();
     agir(`/api/commandes/${d.tout}/charge`, 'PUT', { charge });
-  } else if (d.monter || d.descendre) {
-    const { o, c } = trouver(+(d.monter || d.descendre)), l = c.commandes, i = l.indexOf(o), k = d.monter ? i - 1 : i + 1;
-    [l[i], l[k]] = [l[k], l[i]];
-    l.forEach((x, p) => { x.position = p + 1; });
-    afficher();
-    agir(`/api/camions/${jour}/${c.numero}/ordre`, 'PUT', { ids: l.map(x => x.id) });
+  } else if (d.regle) {
+    donnees.signalements = donnees.signalements.filter(s => s.id !== +d.regle);
+    if (saisie) contact(); else afficher();
+    agir(`/api/signalements/${d.regle}/regle`, 'PUT', {}).then(() => { // pas enregistré : la note revient
+      if (vue.querySelector('#commande') && donnees.signalements.some(s => s.id === +d.regle)) contact();
+    });
   } else if (d.enlever) {
     const { o } = trouver(+d.enlever);
     placer([o.id], '', 0);
@@ -1190,8 +1222,7 @@ vue.addEventListener('click', e => {
     location.hash = '#/magasins';
     agir('/api/magasins/' + m.id, 'DELETE');
   } else if (d.imprimer) {
-    document.getElementById('feuille').innerHTML = feuille(camion(+d.imprimer));
-    print();
+    imprimerFeuille(+d.imprimer);
   } else if (d.extra) reglerExtra(+d.camion, d.extra, d.produitExtra, +d.caisses);
   else if (d.taille) choisirTaille(d.taille);
   else if (b.id === 'voir-historique') basculerHistorique(b);

@@ -7,6 +7,7 @@ import secrets
 import time
 import uuid
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from flask import Flask, abort, g, jsonify, redirect, render_template, request, send_file, session, url_for
 from flask_sqlalchemy import SQLAlchemy
@@ -165,6 +166,18 @@ class Passage(db.Model):
     retour_prevu = db.Column(db.String(5))
 
 
+class Signalement(db.Model):
+    """Note d'un livreur sur un magasin (un manque, par exemple) : rappelée à la commande suivante jusqu'à « Réglé »."""
+    __tablename__ = 'signalements'
+    id = db.Column(db.Integer, primary_key=True)
+    commande_id = db.Column(db.Integer, unique=True)  # la livraison concernée ; vide si elle est supprimée ou replanifiée
+    magasin = db.Column(db.String(100), nullable=False)
+    livreur = db.Column(db.String(60), nullable=False)
+    jour = db.Column(db.String(10), nullable=False)
+    texte = db.Column(db.String(300), nullable=False)
+    regle = db.Column(db.Boolean, nullable=False, default=False)
+
+
 class Livreur(db.Model):
     """Un livreur ne voit que les tournées des camions qui lui sont confiés."""
     __tablename__ = 'livreurs'
@@ -274,7 +287,7 @@ with app.app_context():
 echecs = []  # heures des derniers codes refusés
 
 
-PAGES_LIVREUR = {'page_livreur', 'tournees_livreur', 'livrer'}
+PAGES_LIVREUR = {'page_livreur', 'tournees_livreur', 'livrer', 'noter_livraison'}
 
 
 def empreinte(code):
@@ -400,6 +413,14 @@ def lire_date(valeur):
         abort(400, 'Date invalide.')
 
 
+def aujourdhui():
+    """Le jour en France : l'horloge du serveur est à l'heure universelle."""
+    try:
+        return datetime.now(ZoneInfo('Europe/Paris')).date().isoformat()
+    except ZoneInfoNotFoundError:  # Windows sans la liste des fuseaux : l'heure de l'ordinateur
+        return date.today().isoformat()
+
+
 def lire_nombre(valeur, nom):
     try:
         nombre = float(str(valeur).replace(',', '.').strip())
@@ -478,6 +499,18 @@ def camions_json(jour, existants, noms, poids_max):
     } for n in numeros]
 
 
+def signalements_json():
+    """Les notes des livreurs pas encore réglées, la plus récente d'abord."""
+    return [{'id': s.id, 'commande': s.commande_id, 'magasin': s.magasin, 'livreur': s.livreur, 'jour': s.jour,
+             'texte': s.texte}
+            for s in Signalement.query.filter_by(regle=False).order_by(Signalement.jour.desc(), Signalement.id.desc())]
+
+
+def detacher_signalement(commande):
+    """La note reste au magasin, mais ne suit plus cette commande."""
+    Signalement.query.filter_by(commande_id=commande.id).update({'commande_id': None})
+
+
 def journee(jour):
     """Tout ce qu'affiche une tablette : la semaine de ce jour et les commandes à répartir, quelle que soit leur date."""
     lundi = date.fromisoformat(jour)
@@ -495,6 +528,7 @@ def journee(jour):
                       'note': m.note, 'dernier_appel': m.dernier_appel, 'adresse': m.adresse,
                       'jours_appel': m.jours_appel, 'rappel': m.rappel, 'lat': m.lat, 'lng': m.lng}
                      for m in sorted(Magasin.query, key=lambda m: m.nom.casefold())],
+        'signalements': signalements_json(),
         'secteurs': (db.session.get(Reglage, 'secteurs') or Reglage(valeur='')).valeur,
     }
 
@@ -615,6 +649,7 @@ def modifier_commande(commande_id):
 def supprimer_commande(commande_id):
     commande = get_commande(commande_id)
     camion, jour = commande.camion, jour_de(commande)
+    detacher_signalement(commande)
     camion.commandes.remove(commande)
     renumeroter(camion.commandes)
     return valider(jour)
@@ -632,6 +667,7 @@ def repartir():
         ancien = commande.camion
         if camion is ancien:
             continue
+        detacher_signalement(commande)
         restantes = [c for c in ancien.commandes if c is not commande]
         commande.position = len(camion.commandes) + 1
         commande.camion = camion
@@ -728,17 +764,6 @@ def regler_camion(jour, numero):
     return valider(camion.date)
 
 
-@app.put('/api/camions/<jour>/<int:numero>/ordre')
-def reordonner(jour, numero):
-    camion = get_camion(lire_date(jour), numero)
-    par_id = {c.id: c for c in camion.commandes}
-    ids = corps().get('ids')
-    if not isinstance(ids, list) or sorted(ids, key=str) != sorted(par_id, key=str):
-        abort(409, 'La liste des magasins vient de changer. Réessayez.')
-    renumeroter([par_id[i] for i in ids])
-    return valider(camion.date)
-
-
 @app.put('/api/camions/<jour>/<int:numero>/extras')
 def regler_extra(jour, numero):
     """Fixe le nombre de caisses d'une variété dans « les + » ou les retours. 0 l'enlève."""
@@ -797,6 +822,9 @@ def remplir_magasin(magasin, data):
             for commande in Commande.query:
                 if commande.magasin.casefold() == magasin.nom.casefold():
                     commande.magasin = nom
+            for s in Signalement.query:
+                if s.magasin.casefold() == magasin.nom.casefold():
+                    s.magasin = nom
         magasin.nom = nom
     if 'telephone' in data:
         magasin.telephone = lire_note(data['telephone'], 40)
@@ -876,6 +904,15 @@ def modifier_magasin(magasin_id):
     jour = jour_affiche()
     remplir_magasin(get_magasin(magasin_id), corps())
     return valider(jour)
+
+
+@app.put('/api/signalements/<int:signalement_id>/regle')
+def regler_signalement(signalement_id):
+    """Le bureau a tenu compte de la note du livreur : elle n'est plus rappelée."""
+    signalement = db.session.get(Signalement, signalement_id)
+    if signalement:
+        signalement.regle = True
+    return valider(jour_affiche())
 
 
 @app.put('/api/secteurs')
@@ -1167,23 +1204,55 @@ def livreur_de(camion):
 
 @app.get('/api/livreur')
 def tournees_livreur():
-    """Les tournées confiées au livreur connecté, du jour demandé à 6 jours plus tard."""
-    depuis = lire_date(request.args.get('jour'))
+    """Les tournées confiées au livreur connecté, d'aujourd'hui à 6 jours plus tard."""
+    depuis = aujourdhui()
     jusque = (date.fromisoformat(depuis) + timedelta(days=6)).isoformat()
     reglages, mags, her = reglages_circuit(), lieux(), heritage(jusque)
     camions = (Camion.query.filter(Camion.date.between(depuis, jusque), Camion.numero != A_REPARTIR)
                .order_by(Camion.date, Camion.numero))
-    return jsonify(nom=g.livreur.nom, **reglages, tournees=[
-        {**tournee_json(c, c.numero, c.date, mags, reglages, her), 'date': c.date}
-        for c in camions if c.commandes and herite(her['livreurs'], 'livreur', c.numero, c.date) == g.livreur.id])
+    tournees = [{**tournee_json(c, c.numero, c.date, mags, reglages, her), 'date': c.date}
+                for c in camions if c.commandes and herite(her['livreurs'], 'livreur', c.numero, c.date) == g.livreur.id]
+    ids = [o['id'] for t in tournees for o in t['commandes']]
+    notees = {s.commande_id: s for s in Signalement.query.filter(Signalement.commande_id.in_(ids))}
+    ouverts = signalements_json()
+    for o in (o for t in tournees for o in t['commandes']):
+        s = notees.get(o['id'])
+        o['signalement'] = {'texte': s.texte, 'livreur': s.livreur} if s else None
+        o['anciens'] = [x for x in ouverts
+                        if x['commande'] != o['id'] and x['magasin'].casefold() == o['magasin'].casefold()]
+    return jsonify(nom=g.livreur.nom, aujourdhui=depuis, **reglages, tournees=tournees)
+
+
+def commande_du_jour(commande_id):
+    """La commande, si elle est dans la tournée d'aujourd'hui du livreur connecté."""
+    commande = get_commande(commande_id)
+    if commande.camion.numero == A_REPARTIR or livreur_de(commande.camion) != g.livreur.id:
+        abort(403, "Ce magasin n'est plus dans votre tournée.")
+    if commande.camion.date != aujourdhui():
+        abort(403, "Cette tournée n'est pas celle d'aujourd'hui.")
+    return commande
+
+
+@app.put('/api/livreur/note/<int:commande_id>')
+def noter_livraison(commande_id):
+    """Une seule note par livraison : le livreur peut la corriger, ou l'effacer en la vidant."""
+    commande, texte = commande_du_jour(commande_id), lire_note(corps().get('texte'), 300)
+    note = Signalement.query.filter_by(commande_id=commande.id).first()
+    if not texte:
+        if note:
+            db.session.delete(note)
+    elif not note or note.texte != texte:
+        note = note or Signalement(commande_id=commande.id)
+        note.magasin, note.livreur, note.jour = commande.magasin, g.livreur.nom, commande.camion.date
+        note.texte, note.regle = texte, False
+        db.session.add(note)
+    db.session.commit()
+    return tournees_livreur()
 
 
 @app.put('/api/livreur/livre/<int:commande_id>')
 def livrer(commande_id):
-    commande = get_commande(commande_id)
-    if commande.camion.numero == A_REPARTIR or livreur_de(commande.camion) != g.livreur.id:
-        abort(403, "Ce magasin n'est plus dans votre tournée.")
-    data = corps()
+    commande, data = commande_du_jour(commande_id), corps()
     commande.livre_a = lire_appel(data.get('heure')) if data.get('livre') is True else None
     Passage.query.filter_by(commande_id=commande.id).delete()
     if commande.livre_a:
